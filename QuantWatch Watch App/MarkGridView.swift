@@ -43,7 +43,7 @@ struct MarkGridView: View {
                 } label: {
                     tile(title: "Camera", symbol: sessionDelegate.phoneShowsCamera ? "eye.slash" : "eye")
                 }
-                .buttonStyle(TileStyle(colour: .blue))
+                .buttonStyle(TileStyle(colour: .blue, filled: true))
                 .frame(height: rowHeight)
                 .disabled(!sessionDelegate.isPhoneReachable)
                 .accessibilityLabel(Text(CameraPreviewRemote.buttonTitle(phoneShows: sessionDelegate.phoneShowsCamera)))
@@ -57,7 +57,8 @@ struct MarkGridView: View {
         HStack(spacing: 4) {
             Image(systemName: symbol)
             Text(title)
-                .lineLimit(1)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
                 .minimumScaleFactor(0.7)
         }
         .font(.footnote)

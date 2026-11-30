@@ -16,15 +16,15 @@ enum SessionMark: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    /// One word, to fit a tile.
+    /// A word or two, to fit a tile (renamed 2026-11-30: Dave found Down, Crane and Good unclear).
     var title: String {
         switch self {
-        case .lookingDown: return "Down"
-        case .craning: return "Crane"
+        case .lookingDown: return "Look down"
+        case .craning: return "Head fwd"
         case .movedSeat: return "Moved"
         case .yawning: return "Yawn"
         case .sluggish: return "Tired"
-        case .sittingWell: return "Good"
+        case .sittingWell: return "Sitting well"
         }
     }
 
