@@ -51,10 +51,10 @@ struct AlertnessRemoteTests {
                 == ["type": "alertnessRating", "rating": "sharp", "at": 1_795_770_010.5] as NSDictionary)
     }
 
-    @Test func theLunchMark_isAMarkMessage() {
+    @Test func theEatingMark_isAMarkMessage() {
         let at = Date(timeIntervalSince1970: 1_795_770_010.5)
-        #expect(AlertnessRemote.lunchMessage(at: at) as NSDictionary
-                == ["type": "mark", "what": "lunch", "at": 1_795_770_010.5] as NSDictionary)
+        #expect(AlertnessRemote.eatingMessage(at: at) as NSDictionary
+                == ["type": "mark", "what": "eating", "at": 1_795_770_010.5] as NSDictionary)
     }
 
     @Test func theDroppedMessage() {
@@ -184,7 +184,7 @@ struct AlertnessOpenPromptTests {
     }
 }
 
-/// How a rating, Lunch or a mark leaves for the phone (2026-12-02 fix wave): a rating from a
+/// How a rating, Eating or a mark leaves for the phone (2026-12-02 fix wave): a rating from a
 /// notification button could be lost when watchOS woke the app to take it.
 struct AlertnessDeliveryTests {
 

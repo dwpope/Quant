@@ -19,7 +19,8 @@ nonisolated struct PostureLogEvent: Codable, Equatable {
     /// in force; "calibration": the baseline measured from (all 2026-11-19); "test": a reaction
     /// test holding judging, from "start" to "end" (2026-12-02), when "state" and "metrics" lines
     /// say "test" too; "walk": the line "Time for a 2-minute walk?" sent to the Watch after a
-    /// rating of Fading or Sleepy, with how it left, or the mode that held it back (2026-12-02).
+    /// rating of Fading or Sleepy, with how it left, or the mode that held it back (2026-12-02);
+    /// "eatingCheck" and "eating": the eating check's photos and Dave eating (2026-12-02).
     var kind: String
     /// "good", "drifting", "bad", "absent", "calibrating"; "none", "pending:<reason>",
     /// "fire:<reason>", "suppressed:<reason>"; a task mode; how a nudge left for the Watch
@@ -112,6 +113,18 @@ nonisolated struct PostureLogEvent: Codable, Equatable {
     var faceDistanceLow: Float? = nil
     var faceDistanceMedian: Float? = nil
     var faceDistanceHigh: Float? = nil
+    /// On a "metrics" line (2026-12-02), where the head pointed over the present frames of the
+    /// window, against the calibrated angles (`HeadTurnShare`): shares turned 25 degrees or more
+    /// (and of those to the left and to the right), looks away of 3 seconds or more that ended
+    /// in it, the share looking down (never also turned), and the share with no head angles. In
+    /// every mode, though Front's 2D angles are rough; left out of "test", "absent" and
+    /// "calibrating" windows.
+    var turnedShare: Float? = nil
+    var turnedLeftShare: Float? = nil
+    var turnedRightShare: Float? = nil
+    var lookAways: Int? = nil
+    var lookDownShare: Float? = nil
+    var headLostShare: Float? = nil
     /// On a "metrics" line in every mode: the window's median movement level, and minutes since
     /// the last break (an absence of 2 minutes or more), or since the first frame judged.
     var movementMedian: Float? = nil
@@ -123,6 +136,13 @@ nonisolated struct PostureLogEvent: Codable, Equatable {
     var alertnessMode: String? = nil
     var reactionTestsPerDay: Int? = nil
     var reactionTestSeconds: Int? = nil
+    /// On a "settings" line written when last night's sleep is read from Apple Health
+    /// (2026-12-02), once per session while the alertness check isn't Off: asleep minutes in the
+    /// main sleep, the mean over the last three nights', and when it ended (seconds since 1970).
+    /// Left out when Health has no main sleep or the read is refused.
+    var sleepMinutes: Int? = nil
+    var sleepAvg3Minutes: Int? = nil
+    var wakeAt: TimeInterval? = nil
     /// On a "camera" line from Front Face, once per session: whether Vision's nose and ARKit's
     /// face sit the same way across the frame ("matches", "mirrored" or "unclear").
     var mirrorCheck: String? = nil
@@ -165,6 +185,9 @@ nonisolated struct PostureLogEvent: Codable, Equatable {
     var signValue: Float? = nil
     var signLevel: Float? = nil
     var signRatio: Float? = nil
+    /// On an "eatingCheck" line (2026-12-02): Jev's probability, two decimals, that Dave is eating
+    /// in the check's photo. The photo itself is never logged.
+    var eating: Float? = nil
     /// On a "settings" line (2026-11-19): every line the engines decide by, by name.
     var lines: [String: Float]? = nil
     /// On a "calibration" line (2026-11-19): the baseline's numbers, by name.
@@ -389,8 +412,20 @@ struct PostureLogRecorder {
         var metrics: RawMetrics?
         var head: HeadShape?
     }
+
+    /// A judged frame's head angles and the calibration's, for `HeadTurnShare` (2026-12-02). The
+    /// angles are nil when the frame has none: Dave there, his head unreadable.
+    struct HeadTurnInput: Equatable {
+        var yaw: Float?
+        var pitch: Float?
+        var baselineYaw: Float
+        var baselinePitch: Float
+    }
     private var metricsWindow: [JudgedFrame] = []
     private var metricsBaselineTakenAt: Date?
+    /// Counts where the head points; a new one for each calibration.
+    private var headTurn: HeadTurnShare?
+    private var headTurnBaselineAt: Date?
     private var lastCamera: String?
     private var lastAlertness: AlertnessSettings?
     /// Where the last face window ended: the next starts there, so lines tile.
@@ -436,13 +471,14 @@ struct PostureLogRecorder {
     /// (from, to] with `to` the time of this call, and `from` where the last window ended (or the
     /// window's first frame), so consecutive lines tile.
     mutating func metricsEvents(state: PostureState, metrics: RawMetrics, head: HeadShape? = nil,
+                                headTurn input: HeadTurnInput? = nil,
                                 face: (_ from: TimeInterval, _ to: TimeInterval) -> FaceSignalSummary? = { _, _ in nil },
                                 baselineTakenAt: Date,
                                 headDropLine: Float, forwardCreepLine: Float, now: Date) -> [PostureLogEvent] {
         notePresence(state, now: now)
         return addToMetricsWindow(
             JudgedFrame(t: now.timeIntervalSince1970, state: Self.name(of: state), metrics: metrics, head: head),
-            face: face, baselineTakenAt: baselineTakenAt, headDropLine: headDropLine,
+            headTurn: input, face: face, baselineTakenAt: baselineTakenAt, headDropLine: headDropLine,
             forwardCreepLine: forwardCreepLine)
     }
 
@@ -468,11 +504,12 @@ struct PostureLogRecorder {
 
     /// Adds a frame to the window, first writing the window's line if it's `metricsEvery` old.
     private mutating func addToMetricsWindow(
-        _ frame: JudgedFrame, face: (_ from: TimeInterval, _ to: TimeInterval) -> FaceSignalSummary?,
+        _ frame: JudgedFrame, headTurn input: HeadTurnInput? = nil, face: (_ from: TimeInterval, _ to: TimeInterval) -> FaceSignalSummary?,
         baselineTakenAt: Date?, headDropLine: Float, forwardCreepLine: Float) -> [PostureLogEvent] {
         let t = frame.t
         var out: [PostureLogEvent] = []
         if let start = metricsWindow.first?.t, t - start >= Self.metricsEvery {
+            let turn = headTurn?.closeWindow()
             if var line = Self.metricsLine(metricsWindow, baselineTakenAt: metricsBaselineTakenAt,
                                            headDropLines: Self.headDropLines + [headDropLine],
                                            forwardCreepLines: Self.forwardCreepLines + [forwardCreepLine]) {
@@ -487,6 +524,14 @@ struct PostureLogRecorder {
                     line.faceDistanceMedian = summary.distanceMedian
                     line.faceDistanceHigh = summary.distanceHigh
                 }
+                if let turn, !Self.noHeadNumbers.contains(line.value) {
+                    line.turnedShare = turn.turnedShare
+                    line.turnedLeftShare = turn.turnedLeftShare
+                    line.turnedRightShare = turn.turnedRightShare
+                    line.lookAways = turn.lookAways
+                    line.lookDownShare = turn.lookDownShare
+                    line.headLostShare = turn.headLostShare
+                }
                 var minutes = ((t - (stretchStart ?? t)) / 60 * 10).rounded() / 10
                 if let since = absentSince, t - since >= Self.breakAfter { minutes = 0 }
                 line.sinceBreakMinutes = Float(minutes)
@@ -497,7 +542,27 @@ struct PostureLogRecorder {
         }
         metricsWindow.append(frame)
         metricsBaselineTakenAt = baselineTakenAt
+        feedHeadTurn(frame, input)
         return out
+    }
+
+    /// Windows with these values get no head fields: no Dave to read, or no head to read.
+    private static let noHeadNumbers: Set<String> = [testState, "absent", "calibrating"]
+
+    /// Feeds a present frame to the head counter, starting a new one at each calibration. Absent
+    /// and calibrating frames, and those of a test, aren't fed, and end a turned stretch.
+    private mutating func feedHeadTurn(_ frame: JudgedFrame, _ input: HeadTurnInput?) {
+        guard ["good", "drifting", "bad"].contains(frame.state) else {
+            // Away, calibrating or in a test: a turned stretch doesn't carry over it.
+            headTurn?.breakStretch()
+            return
+        }
+        guard let input else { return }
+        if headTurn == nil || headTurnBaselineAt != metricsBaselineTakenAt {
+            headTurn = HeadTurnShare(baselineYaw: input.baselineYaw, baselinePitch: input.baselinePitch)
+            headTurnBaselineAt = metricsBaselineTakenAt
+        }
+        headTurn?.add(HeadTurnFrame(t: frame.t, yaw: input.yaw, pitch: input.pitch))
     }
 
     /// Ends at the window's last frame, as the tracking line does. Seconds are the share of
@@ -615,6 +680,19 @@ struct PostureLogRecorder {
         event.reactionTestsPerDay = alertness?.testsPerDay
         event.reactionTestSeconds = alertness?.testSeconds
         return [event]
+    }
+
+    /// A second "settings" line carrying last night's sleep (2026-12-02), with the build and
+    /// camera that name its session. Health answers after the session has started, and posture
+    /// judging never waits for it, so the sleep goes on a line of its own rather than holding the
+    /// first back.
+    static func sleepEvent(_ facts: SleepFacts, build: String, camera: String?, now: Date) -> PostureLogEvent {
+        var event = PostureLogEvent(t: now.timeIntervalSince1970, kind: "settings", value: build)
+        event.camera = camera
+        event.sleepMinutes = facts.sleepMinutes
+        event.sleepAvg3Minutes = facts.sleepAvg3Minutes
+        event.wakeAt = facts.wakeAt
+        return event
     }
 
     /// The alertness check's settings, as the "settings" line carries them.
@@ -996,6 +1074,30 @@ extension PostureLogEvent {
         return event
     }
 
+    /// One eating check (2026-12-02), dated at its photo: "asked" (Jev's answer reached the line,
+    /// and the Watch asked "Eating?", `via` how), "below", or "failed" (`reason` why). With Jev's
+    /// probability, two decimals, when there is one.
+    static func eatingCheckEvent(_ value: String, at t: TimeInterval, eating: Double? = nil,
+                                 via: SeatQuestionDelivery? = nil, reason: String? = nil) -> PostureLogEvent {
+        var event = PostureLogEvent(t: t, kind: "eatingCheck", value: value)
+        event.eating = eating.map { Float(($0 * 100).rounded() / 100) }
+        event.via = via?.rawValue
+        event.reason = reason
+        return event
+    }
+
+    /// Dave eating (2026-12-02): his answer to "Eating?" ("yes", "no", or "unanswered" after 5
+    /// minutes), dated at the check's photo, "late" when it came after the question closed; or
+    /// "tile", the Watch's Eating tile, dated at the tap; or "dropped" with `lateBy`, the Watch
+    /// having had the question too late to show it.
+    static func eatingEvent(_ value: String, at t: TimeInterval, late: Bool = false,
+                            lateBy: TimeInterval? = nil) -> PostureLogEvent {
+        var event = PostureLogEvent(t: t, kind: "eating", value: value)
+        if late { event.reason = "late" }
+        event.lateBy = lateBy
+        return event
+    }
+
     /// The walk line sent after a rating of Fading or Sleepy, and how it left for the Watch.
     static func walkEvent(_ delivery: NudgeDelivery, now: Date) -> PostureLogEvent {
         PostureLogEvent(t: now.timeIntervalSince1970, kind: "walk", value: delivery.rawValue)
@@ -1065,5 +1167,18 @@ struct MirrorCheckSession {
         return PostureLogRecorder.mirrorCheckEvent(
             result, orientation: orientation, noseX: Float(nose.position.x),
             noseY: Float(nose.position.y), faceX: Float(projected.x), now: now)
+    }
+}
+
+extension PostureLogRecorder.HeadTurnInput {
+    /// A judged frame's head angles for the looking-away count, and the calibration's (2026-12-02
+    /// fix wave). In Front Face only the ARKit face's angles are head angles: when ARKit loses the
+    /// face, the sample falls back to rough 2D estimates (no `headOrientation`), so the frame counts
+    /// as lost, not as turned or looking down. Other modes are as before: Front (2D) has no face
+    /// path, its angles always count, and its lost share means only "no sample".
+    init(sample: PoseSample?, baseline: Baseline, camera: CameraMode) {
+        let faceLost = camera == .frontFace && sample?.headOrientation == nil
+        self.init(yaw: faceLost ? nil : sample?.headYaw, pitch: faceLost ? nil : sample?.headPitch,
+                  baselineYaw: baseline.headYaw, baselinePitch: baseline.headPitch)
     }
 }

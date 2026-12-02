@@ -159,6 +159,10 @@ public final class CalibrationEngine {
             .map { $0.headYaw }
             .reduce(Float(0), +) / count
 
+        let avgHeadPitch = collectedSamples
+            .map { $0.headPitch }
+            .reduce(Float(0), +) / count
+
         let hasDepth = collectedSamples.contains { $0.depthMode == .depthFusion }
 
         return Baseline(
@@ -170,7 +174,8 @@ public final class CalibrationEngine {
             shoulderWidth: avgShoulderWidth,
             depthAvailable: hasDepth,
             neckHeight: avgNeckHeight,
-            headYaw: avgHeadYaw
+            headYaw: avgHeadYaw,
+            headPitch: avgHeadPitch
         )
     }
 

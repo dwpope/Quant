@@ -216,6 +216,19 @@ final class AlertnessFlowTests: XCTestCase {
         XCTAssertEqual(told.count, 1, "the session's 15 minutes had passed")
     }
 
+    /// The look-away sign only exists in Front Face; the looked-down share goes through everywhere.
+    func test_theWindow_carriesTurnedShareOnlyInFrontFace() {
+        var line = metricsLine(at: t0.timeIntervalSince1970)
+        line.turnedShare = 0.3
+        line.lookDownShare = 0.6
+        XCTAssertNil(AppModel.alertnessWindow(from: line, cameraMode: .front2D).turnedShare)
+        XCTAssertNil(AppModel.alertnessWindow(from: line, cameraMode: .rearDepth).turnedShare)
+        let face = AppModel.alertnessWindow(from: line, cameraMode: .frontFace)
+        XCTAssertEqual(face.turnedShare, 0.3)
+        XCTAssertEqual(AppModel.alertnessWindow(from: line, cameraMode: .front2D).lookDownShare, 0.6)
+        XCTAssertNil(AppModel.alertnessWindow(from: metricsLine(at: 0), cameraMode: .frontFace).lookDownShare)
+    }
+
     /// The posture log's own metrics lines reach the prompter, absent ones as absences.
     func test_theLogsMetricsLines_feedThePrompter() throws {
         let model = makeModel()

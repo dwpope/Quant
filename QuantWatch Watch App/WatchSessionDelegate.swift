@@ -131,7 +131,8 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
         // Before launch finishes, so a nudge arriving with the app open shows as a banner.
         UNUserNotificationCenter.current().delegate = self
         // The seat question's buttons. This replaces the whole set; the nudge has no category.
-        UNUserNotificationCenter.current().setNotificationCategories([SeatChangeRemote.category, AlertnessRemote.category])
+        UNUserNotificationCenter.current().setNotificationCategories([SeatChangeRemote.category, AlertnessRemote.category,
+                                                                          EatingRemote.category])
         guard WCSession.isSupported() else {
             logger.info("WCSession not supported on this device")
             return
@@ -354,10 +355,71 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
             content: NudgeMessage.alertnessAnsweredContent(id: id, withTest: withTest), trigger: nil))
     }
 
-    /// Lunch, as a mark dated at the tap.
-    func sendLunch(at: Date = Date()) {
+    /// Questions the phone closed or this Watch dropped as too late. Main thread only.
+    private var closedEatingQuestions = EatingRemote.ClosedQuestions()
+
+    /// The "Eating?" question the Watch is showing, until it's answered, closed or dropped, so the
+    /// Eating tile answers it. Main thread only.
+    @Published private(set) var openEatingQuestion: EatingRemote.OpenQuestion?
+
+    /// The phone asked "Eating?" (2026-12-02), or closed the question. Opened: a buzz and a
+    /// notification with Yes and No. An open that arrives more than two minutes after it was sent
+    /// posts nothing and tells the phone. Closed: the notification goes.
+    func receiveEatingQuestion(open: Bool, id: TimeInterval, sentAt: TimeInterval, now: Date = Date()) {
+        let center = UNUserNotificationCenter.current()
+        let identifier = EatingRemote.notificationIdentifier
+        let action = EatingRemote.action(open: open, id: id, sentAt: sentAt,
+                                         now: now.timeIntervalSince1970, closed: &closedEatingQuestions)
+        openEatingQuestion = EatingRemote.openQuestion(after: action, id: id, sentAt: sentAt,
+                                                       current: openEatingQuestion)
+        if let message = EatingRemote.phoneMessage(after: action, id: id) {
+            sendToPhoneOrQueue(message, what: "eating dropped")
+        }
+        switch action {
+        case .remove:
+            center.removePendingNotificationRequests(withIdentifiers: [identifier])
+            center.removeDeliveredNotifications(withIdentifiers: [identifier])
+        case .ignore, .drop:
+            return
+        case .post:
+            NudgeHaptics.play([.notification], from: now)
+            center.add(UNNotificationRequest(identifier: identifier,
+                                             content: NudgeMessage.eatingQuestionContent(id: id),
+                                             trigger: nil)) { error in
+                if let error {
+                    self.logger.error("Failed to post the eating question: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    /// Yes or No from a notification button: to the phone (queued when it can't hear), then the
+    /// notification says "Logged". Called on whichever thread the notification centre uses.
+    func answerEatingQuestion(_ answer: EatingAnswer, id: TimeInterval, at: Date = Date()) {
+        sendToPhoneOrQueue(EatingRemote.answerMessage(answer, id: id, at: at), what: "eating answer")
+        showEatingAnswered(id: id)
+        DispatchQueue.main.async {
+            if self.openEatingQuestion?.id == id { self.openEatingQuestion = nil }
+        }
+    }
+
+    /// The question's notification, once answered: no buttons, and "Logged".
+    private func showEatingAnswered(id: TimeInterval) {
+        UNUserNotificationCenter.current().add(UNNotificationRequest(
+            identifier: EatingRemote.notificationIdentifier,
+            content: NudgeMessage.eatingAnsweredContent(id: id), trigger: nil))
+    }
+
+    /// The Eating tile. With a question open it answers it Yes, as the notification's button
+    /// would; with none it's the plain mark, dated at the tap. Main thread.
+    func tapEating(at: Date = Date()) {
         WKInterfaceDevice.current().play(.click)
-        sendToPhoneOrQueue(AlertnessRemote.lunchMessage(at: at), what: "lunch")
+        let tap = EatingRemote.tileTap(open: openEatingQuestion, at: at)
+        sendToPhoneOrQueue(tap.message, what: "eating")
+        if let open = tap.answers {
+            openEatingQuestion = nil
+            showEatingAnswered(id: open.id)
+        }
     }
 
     /// Messages sent before the session was activated, sent once it is (2026-12-02 fix wave). A
@@ -779,6 +841,11 @@ extension WatchSessionDelegate: WCSessionDelegate {
                 self.receiveAlertnessPrompt(open: prompt.open, id: prompt.id, withTest: prompt.withTest,
                                             sentAt: prompt.sentAt)
             }
+        case "eatingQuestion":
+            guard let question = EatingRemote.question(from: message) else { return }
+            DispatchQueue.main.async {
+                self.receiveEatingQuestion(open: question.open, id: question.id, sentAt: question.sentAt)
+            }
         case "jevStatus":
             guard let status = JevRemoteStatus(message: message) else {
                 logger.error("Malformed jevStatus from iPhone")
@@ -815,6 +882,11 @@ extension WatchSessionDelegate: WCSessionDelegate {
             DispatchQueue.main.async {
                 self.receiveAlertnessPrompt(open: prompt.open, id: prompt.id, withTest: prompt.withTest,
                                             sentAt: prompt.sentAt)
+            }
+        case "eatingQuestion":
+            guard let question = EatingRemote.question(from: userInfo) else { return }
+            DispatchQueue.main.async {
+                self.receiveEatingQuestion(open: question.open, id: question.id, sentAt: question.sentAt)
             }
         default:
             return
@@ -861,6 +933,11 @@ extension WatchSessionDelegate: UNUserNotificationCenterDelegate {
            let id = (response.notification.request.content.userInfo["id"] as? NSNumber)?.doubleValue {
             let withTest = response.notification.request.content.userInfo["withTest"] as? Bool ?? false
             answerAlertnessPrompt(rating, id: id, withTest: withTest)
+        }
+        if response.notification.request.content.categoryIdentifier == EatingRemote.categoryIdentifier,
+           let answer = EatingAnswer(rawValue: response.actionIdentifier),
+           let id = (response.notification.request.content.userInfo["id"] as? NSNumber)?.doubleValue {
+            answerEatingQuestion(answer, id: id)
         }
         whenNothingHeld(completionHandler)
     }

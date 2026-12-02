@@ -24,6 +24,11 @@ public struct Baseline: Codable {
     /// the old assumption: looking straight at the phone.
     public let headYaw: Float
 
+    /// The head's pitch while calibrating, in degrees (`PoseSample.headPitch`, chin down > 0):
+    /// the looking-down measure is taken from it (2026-12-02). Default 0, an older baseline, is
+    /// the old assumption: a level head.
+    public let headPitch: Float
+
     /// Which way round the camera's frames were while calibrating (2026-11-11). Positions and
     /// the shoulders' place in the frame differ with the phone on its side, so a baseline is only
     /// good for frames turned the same way. Default portrait: every older baseline was taken so.
@@ -34,10 +39,10 @@ public struct Baseline: Codable {
         Baseline(timestamp: timestamp, shoulderMidpoint: shoulderMidpoint, headPosition: headPosition,
                  torsoAngle: torsoAngle, shoulderTwist: shoulderTwist, shoulderWidth: shoulderWidth,
                  depthAvailable: depthAvailable, neckHeight: neckHeight, headYaw: headYaw,
-                 orientation: orientation)
+                 headPitch: headPitch, orientation: orientation)
     }
 
-    public init(timestamp: Date, shoulderMidpoint: SIMD3<Float>, headPosition: SIMD3<Float>, torsoAngle: Float, shoulderTwist: Float = 0, shoulderWidth: Float, depthAvailable: Bool, neckHeight: Float = 0, headYaw: Float = 0, orientation: FrameOrientation = .portrait) {
+    public init(timestamp: Date, shoulderMidpoint: SIMD3<Float>, headPosition: SIMD3<Float>, torsoAngle: Float, shoulderTwist: Float = 0, shoulderWidth: Float, depthAvailable: Bool, neckHeight: Float = 0, headYaw: Float = 0, headPitch: Float = 0, orientation: FrameOrientation = .portrait) {
         self.timestamp = timestamp
         self.shoulderMidpoint = shoulderMidpoint
         self.headPosition = headPosition
@@ -47,6 +52,7 @@ public struct Baseline: Codable {
         self.depthAvailable = depthAvailable
         self.neckHeight = neckHeight
         self.headYaw = headYaw
+        self.headPitch = headPitch
         self.orientation = orientation
     }
 
@@ -58,13 +64,13 @@ public struct Baseline: Codable {
     //
     // Custom coder so a persisted baseline that predates an additive field still
     // decodes: the synthesized `decode` throws on a missing key even with a default
-    // init value. `shoulderTwist`, `neckHeight`, `headYaw` and `orientation` are the
+    // init value. `shoulderTwist`, `neckHeight`, `headYaw`, `headPitch` and `orientation` are the
     // additive-default fields, decoded with `decodeIfPresent` and falling back to their defaults.
     // Encoding stays complete.
 
     private enum CodingKeys: String, CodingKey {
         case timestamp, shoulderMidpoint, headPosition, torsoAngle, shoulderTwist,
-             shoulderWidth, depthAvailable, neckHeight, headYaw, orientation
+             shoulderWidth, depthAvailable, neckHeight, headYaw, headPitch, orientation
     }
 
     public init(from decoder: Decoder) throws {
@@ -78,6 +84,7 @@ public struct Baseline: Codable {
         self.depthAvailable = try container.decode(Bool.self, forKey: .depthAvailable)
         self.neckHeight = try container.decodeIfPresent(Float.self, forKey: .neckHeight) ?? 0
         self.headYaw = try container.decodeIfPresent(Float.self, forKey: .headYaw) ?? 0
+        self.headPitch = try container.decodeIfPresent(Float.self, forKey: .headPitch) ?? 0
         // One this version doesn't know (saved by a later one) reads as upright rather than
         // failing the whole baseline, and the Jev record or recording around it.
         self.orientation = (try? container.decodeIfPresent(FrameOrientation.self, forKey: .orientation)) ?? .portrait
@@ -94,6 +101,7 @@ public struct Baseline: Codable {
         try container.encode(depthAvailable, forKey: .depthAvailable)
         try container.encode(neckHeight, forKey: .neckHeight)
         try container.encode(headYaw, forKey: .headYaw)
+        try container.encode(headPitch, forKey: .headPitch)
         try container.encode(orientation, forKey: .orientation)
     }
 }

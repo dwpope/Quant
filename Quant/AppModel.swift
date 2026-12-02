@@ -160,6 +160,13 @@ class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(alertnessMode.rawValue, forKey: Keys.alertnessMode) }
     }
 
+    /// The eating check (2026-12-02): now and then a small photo to the Jev proxy, to spot Dave
+    /// eating. Off by default, and apart from the Jev posture switch: it's the only thing that sends
+    /// a picture off the phone.
+    @Published var lunchCheckEnabled: Bool {
+        didSet { UserDefaults.standard.set(lunchCheckEnabled, forKey: Keys.lunchCheckEnabled) }
+    }
+
     /// Reaction tests a day for the first two weeks of sessions: 3, 4 or 5.
     @Published var reactionTestsPerDay: Int {
         didSet {
@@ -364,6 +371,14 @@ class AppModel: ObservableObject {
         static let alertnessPrompterMemory = "com.quant.alertnessPrompterMemory"
         /// The prompt open on the Watch, as JSON (`StoredAlertnessPrompt`).
         static let alertnessOpenPrompt = "com.quant.alertnessOpenPrompt"
+        static let lunchCheckEnabled = "com.quant.lunchCheckEnabled"
+        /// The eating check's `LunchCheck.Memory`, as JSON.
+        static let lunchCheckMemory = "com.quant.lunchCheckMemory"
+        /// The "Eating?" question open on the Watch: [id, sentAt], seconds since 1970.
+        static let lunchOpenQuestion = "com.quant.lunchOpenQuestion"
+        /// The ids of the last few "Eating?" questions answered, so a second delivery of one answer
+        /// (a send that fell back to the queue after arriving) is dropped.
+        static let lunchAnsweredIds = "com.quant.lunchAnsweredIds"
         static let nudgesSilencedUntil = "com.quant.nudges.silencedUntil"
     }
 
@@ -436,6 +451,7 @@ class AppModel: ObservableObject {
         self.reactionTestsPerDay = perDay.flatMap { Self.reactionTestsPerDayChoices.contains($0) ? $0 : nil } ?? 4
         let testSeconds = defaults.object(forKey: Keys.reactionTestSeconds) as? Int
         self.reactionTestSeconds = testSeconds.flatMap { Self.reactionTestSecondsChoices.contains($0) ? $0 : nil } ?? 180
+        self.lunchCheckEnabled = defaults.bool(forKey: Keys.lunchCheckEnabled)
 
         let config = CalibrationConfig(
             samplingDuration: sampDur,
@@ -472,6 +488,10 @@ class AppModel: ObservableObject {
            let memory = try? JSONDecoder().decode(AlertnessPrompter.Memory.self, from: data) {
             alertnessPrompter.memory = memory
         }
+        if let data = defaults.data(forKey: Keys.lunchCheckMemory),
+           let memory = try? JSONDecoder().decode(LunchCheck.Memory.self, from: data) {
+            lunchCheck.memory = memory
+        }
 
         loadBaseline()
         setupPipeline()
@@ -479,6 +499,8 @@ class AppModel: ObservableObject {
         setupWatchSubscriptions()
         updatePipelineThresholds()
         resumeOpenAlertnessPrompt()
+        lunchPhotoWatching = lunchPhotoTaker.watch(switchableProvider.framePublisher)
+        resumeOpenLunchQuestion()
     }
 
     // MARK: - Silencing nudges
@@ -788,7 +810,36 @@ class AppModel: ObservableObject {
     /// unanswered, when no windows are fed, keeps the session.
     func alertnessSessionStarted(at now: Date) {
         alertnessPrompter.sessionStarted(at: now.timeIntervalSince1970)
-        if alertnessMode != .off { noteAlertnessSessionDay(at: now.timeIntervalSince1970) }
+        if alertnessMode != .off {
+            noteAlertnessSessionDay(at: now.timeIntervalSince1970)
+            readLastNightsSleep(at: now)
+        }
+    }
+
+    /// Last night's sleep from Apple Health, once per session and only while the check isn't Off
+    /// (2026-12-02). Health answers later, on its own task, and posture judging never waits for
+    /// it: the answer goes on a second "settings" line. A refused or empty read writes nothing.
+    /// Under XCTest a no-op store, so no test that starts the camera asks Health for access or
+    /// has a late read land in the shared log; `SleepSettingsLineTests` injects its own.
+    var sleepStore: any SleepHealthStore = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        ? NoSleepHealthStore() : HealthKitSleepStore()
+    /// The read in flight, so a test can wait for it.
+    private(set) var sleepRead: Task<Void, Never>?
+
+    private func readLastNightsSleep(at now: Date) {
+        let store = sleepStore
+        let calendar = Calendar.current
+        sleepRead = Task { [weak self] in
+            guard (try? await store.requestReadAccess()) != nil else { return }
+            // 4 nights back and a day for the evening before, enough for the 3-night mean.
+            let from = calendar.date(byAdding: .day, value: -5, to: now) ?? now
+            guard let intervals = try? await store.asleep(from: from, to: now),
+                  let facts = SleepFacts.summarise(asleep: intervals, at: now.timeIntervalSince1970,
+                                                   calendar: calendar),
+                  let self else { return }
+            self.postureLogStore.append([PostureLogRecorder.sleepEvent(
+                facts, build: Self.build, camera: self.cameraMode.rawValue, now: Date())])
+        }
     }
 
     /// Hands the prompter the posture log's 10-second metrics lines. Only real windows: none in
@@ -796,7 +847,7 @@ class AppModel: ObservableObject {
     func considerAlertness(_ events: [PostureLogEvent], now: Date = Date()) {
         guard alertnessMode != .off, !isReplaying, reactionTestStage == nil else { return }
         for line in events where line.kind == "metrics" && line.value != PostureLogRecorder.testState {
-            let window = Self.alertnessWindow(from: line)
+            let window = Self.alertnessWindow(from: line, cameraMode: cameraMode)
             noteAlertnessSessionDay(at: window.t)
             guard let prompt = alertnessPrompter.consider(window) else { continue }
             saveAlertnessMemory()
@@ -836,15 +887,18 @@ class AppModel: ObservableObject {
     }
 
     /// A metrics line as the prompter reads it. Away or calibrating is an absence; the eye signs
-    /// only count with the face tracked for at least half the window.
-    static func alertnessWindow(from line: PostureLogEvent) -> AlertnessWindow {
+    /// only count with the face tracked for at least half the window. The turned share is passed
+    /// only in Front Face (the look-away sign is Front Face's); the looked-down share in every mode.
+    static func alertnessWindow(from line: PostureLogEvent, cameraMode: CameraMode) -> AlertnessWindow {
         let over = line.over ?? 0
         let faceRead = (line.faceTrackedShare ?? 0) >= 0.5
         return AlertnessWindow(
             t: line.t, present: line.value != "absent" && line.value != "calibrating",
             slouchedShare: over > 0 ? min(1, (line.slouched ?? 0) / Float(over)) : 0,
             longBlinks: faceRead ? line.longBlinks : nil, yawns: faceRead ? line.yawns : nil,
-            sinceBreakMinutes: line.sinceBreakMinutes ?? 0)
+            sinceBreakMinutes: line.sinceBreakMinutes ?? 0,
+            turnedShare: cameraMode == .frontFace ? line.turnedShare : nil,
+            lookDownShare: line.lookDownShare)
     }
 
     private func startOfDay(_ t: TimeInterval) -> TimeInterval {
@@ -925,6 +979,179 @@ class AppModel: ObservableObject {
         }
         let delivery = sendsWalkLine(watchService, Self.walkLine)
         postureLogStore.append([.walkEvent(delivery, now: now)])
+    }
+
+    // MARK: - The eating check (2026-12-02)
+
+    /// Jev's probability at or over which the Watch asks "Eating?".
+    static let eatingLine = 0.7
+    /// An unanswered "Eating?" closes after this long.
+    static let lunchQuestionExpiry: TimeInterval = 300
+    /// How long a check waits for a camera frame before giving up on its photo.
+    static let lunchPhotoWait: TimeInterval = 2
+    /// The marks the Watch's Eating tile sends: "eating", and "lunch" from a Watch on the build
+    /// before Dave renamed it.
+    nonisolated static let eatingMarks: Set<String> = ["eating", "lunch"]
+
+    /// When to take a photo. Told here of each answer and of the Eating tile.
+    var lunchCheck = LunchCheck()
+    /// Takes the camera's next frame as the photo when asked; it watches the pipeline's frames.
+    let lunchPhotoTaker = LunchPhotoTaker()
+    private var lunchPhotoWatching: AnyCancellable?
+
+    /// The check's photo, as a JPEG, or nil when there's no frame. Tests swap it.
+    var takesLunchPhoto: @MainActor (LunchPhotoTaker) async -> Data? =
+        { await $0.nextPhoto(within: AppModel.lunchPhotoWait) }
+    /// Tells the Watch "Eating?" opened or closed: open, the question's id (its photo's time) and
+    /// when it was sent. Tests swap it: the simulator has no Watch.
+    var sendsLunchQuestion: @MainActor (WatchConnectivityService, Bool, TimeInterval, Date) -> SeatQuestionDelivery =
+        { $0.sendEatingQuestion(open: $1, id: $2, sentAt: $3) }
+
+    /// The check in flight, photo to answer, so a test can wait for it. One at a time.
+    private(set) var lunchCheckRun: Task<Void, Never>?
+    /// The last 8 questions answered, so the first answer for an id is the one that counts. An
+    /// unanswered close isn't an answer: a late one still counts. Kept across launches.
+    private var answeredLunchIds: [Double] =
+        UserDefaults.standard.array(forKey: Keys.lunchAnsweredIds) as? [Double] ?? []
+    /// "Eating?" on the Watch, until it's answered or expires. Kept across launches, as the
+    /// alertness prompt is, so a relaunch still closes it on time and an on-time answer isn't late.
+    private var openLunchQuestion: (id: TimeInterval, sentAt: Date)? {
+        didSet {
+            if let open = openLunchQuestion {
+                UserDefaults.standard.set([open.id, open.sentAt.timeIntervalSince1970], forKey: Keys.lunchOpenQuestion)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Keys.lunchOpenQuestion)
+            }
+        }
+    }
+
+    /// Hands the check the posture log's 10-second metrics lines, which come only while the camera
+    /// runs and Dave is calibrated. A line saying "absent" is Dave away; one saying "test", or any
+    /// while a test holds the camera, is a test. None while a check is in flight or "Eating?" is
+    /// open, and none in a replay.
+    func considerLunch(_ events: [PostureLogEvent], now: Date = Date()) {
+        guard lunchCheckEnabled, !isReplaying, lunchCheckRun == nil, openLunchQuestion == nil else { return }
+        for line in events where line.kind == "metrics" {
+            let testing = testHoldsTheCamera || line.value == PostureLogRecorder.testState
+            guard lunchCheck.shouldCheck(at: line.t, present: line.value != "absent", testRunning: testing)
+            else { continue }
+            saveLunchMemory()
+            runLunchCheck(at: line.t)
+            return
+        }
+    }
+
+    /// The photo, then Jev's answer, off the main thread; the photo's time dates every line.
+    private func runLunchCheck(at t: TimeInterval) {
+        let client = JevLunchClient(endpoint: Self.jevProxyBase, transport: jevTransport)
+        lunchCheckRun = Task { [weak self] in
+            guard let self else { return }
+            defer { self.lunchCheckRun = nil }
+            guard let photo = await self.takesLunchPhoto(self.lunchPhotoTaker) else {
+                self.postureLogStore.append([.eatingCheckEvent("failed", at: t, reason: "noPhoto")])
+                return
+            }
+            // Switched off while the photo was taken (2026-12-02 fix wave): it goes nowhere.
+            guard self.lunchCheckEnabled else { return }
+            do {
+                let eating = try await client.isEating(jpeg: photo)
+                self.jevSaidEating(eating, photoAt: t)
+            } catch {
+                self.postureLogStore.append([.eatingCheckEvent("failed", at: t, reason: Self.lunchFailure(error))])
+            }
+        }
+    }
+
+    /// Under the line, logged. At or over it, the Watch asks, with the photo's time as the
+    /// question's sending time, and it closes there after 5 minutes unanswered.
+    /// Switched off while Jev answered: nothing asked and nothing logged, as if the check never ran.
+    private func jevSaidEating(_ eating: Double, photoAt t: TimeInterval) {
+        guard lunchCheckEnabled else { return }
+        guard eating >= Self.eatingLine else {
+            postureLogStore.append([.eatingCheckEvent("below", at: t, eating: eating)])
+            return
+        }
+        let sentAt = Date(timeIntervalSince1970: t)
+        let delivery = sendsLunchQuestion(watchService, true, t, sentAt)
+        postureLogStore.append([.eatingCheckEvent("asked", at: t, eating: eating, via: delivery)])
+        openLunchQuestion = (t, sentAt)
+        schedulesAfter(Self.lunchQuestionExpiry) { [weak self] in
+            self?.receiveLunchAnswer(nil, id: t, at: sentAt.addingTimeInterval(Self.lunchQuestionExpiry))
+        }
+    }
+
+    /// Dave's answer to "Eating?" (nil: 5 minutes unanswered), logged at the photo. Yes pauses the
+    /// check 60 minutes, No 30. An answer to a question no longer open still counts, logged as late.
+    /// Unanswered closes the question on the Watch, the only close ever sent, with no pause.
+    func receiveLunchAnswer(_ eating: Bool?, id: TimeInterval, at: Date) {
+        let wasOpen = openLunchQuestion?.id == id
+        guard let eating else {
+            guard wasOpen, let open = openLunchQuestion else { return }
+            openLunchQuestion = nil
+            _ = sendsLunchQuestion(watchService, false, id, open.sentAt)
+            postureLogStore.append([.eatingEvent("unanswered", at: id)])
+            return
+        }
+        guard !answeredLunchIds.contains(id) else { return }
+        answeredLunchIds.append(id)
+        if answeredLunchIds.count > 8 { answeredLunchIds.removeFirst(answeredLunchIds.count - 8) }
+        UserDefaults.standard.set(answeredLunchIds, forKey: Keys.lunchAnsweredIds)
+        if wasOpen { openLunchQuestion = nil }
+        lunchCheck.answered(eating, at: at.timeIntervalSince1970)
+        saveLunchMemory()
+        postureLogStore.append([.eatingEvent(eating ? "yes" : "no", at: id, late: !wasOpen)])
+    }
+
+    /// The Watch dropped "Eating?" as it came too late to show (2026-12-02 fix wave): closed, and
+    /// logged "dropped" at the photo, so the expiry logs no "unanswered". No pause and no close sent:
+    /// the Watch never showed it. A drop for a question no longer open (already closed, or a second
+    /// delivery) is ignored.
+    func lunchQuestionDropped(id: TimeInterval, lateBy: TimeInterval) {
+        guard openLunchQuestion?.id == id else { return }
+        openLunchQuestion = nil
+        postureLogStore.append([.eatingEvent("dropped", at: id, lateBy: lateBy)])
+    }
+
+    /// At launch: a question left open by the last run is closed if its 5 minutes have passed, and
+    /// otherwise waits out the rest of them.
+    func resumeOpenLunchQuestion(now: Date = Date()) {
+        guard let stored = UserDefaults.standard.array(forKey: Keys.lunchOpenQuestion) as? [Double],
+              stored.count == 2 else { return }
+        let id = stored[0], sentAt = Date(timeIntervalSince1970: stored[1])
+        openLunchQuestion = (id, sentAt)
+        let expiresAt = sentAt.addingTimeInterval(Self.lunchQuestionExpiry)
+        let left = expiresAt.timeIntervalSince(now)
+        if left <= 0 {
+            receiveLunchAnswer(nil, id: id, at: expiresAt)
+        } else {
+            schedulesAfter(left) { [weak self] in self?.receiveLunchAnswer(nil, id: id, at: expiresAt) }
+        }
+    }
+
+    /// The Watch's Eating tile: as a Yes, from the tap, and logged at it.
+    private func eatingTileTapped(at: Date) {
+        lunchCheck.confirmed(at: at.timeIntervalSince1970)
+        saveLunchMemory()
+        postureLogStore.append([.eatingEvent("tile", at: at.timeIntervalSince1970)])
+    }
+
+    /// The day's count, the 10 minutes and any pause, kept so a relaunch doesn't reset them.
+    private func saveLunchMemory() {
+        guard let data = try? JSONEncoder().encode(lunchCheck.memory) else { return }
+        UserDefaults.standard.set(data, forKey: Keys.lunchCheckMemory)
+    }
+
+    /// Why a check failed, short, for its log line.
+    private static func lunchFailure(_ error: Error) -> String {
+        switch error as? JevClientError {
+        case .unreachable: return "unreachable"
+        case .busy: return "busy"
+        case .proxyUnconfigured: return "proxyUnconfigured"
+        case .rejected(let status): return "rejected \(status)"
+        case .upstream(let status): return "upstream \(status)"
+        case .malformedResponse: return "malformedResponse"
+        case nil: return String(describing: error)
+        }
     }
 
     // MARK: - Pipeline Setup
@@ -1221,6 +1448,9 @@ class AppModel: ObservableObject {
                 head: pipeline.latestSample.map {
                     PostureLogRecorder.HeadShape(keypoints: pipeline.latestKeypoints, pitch: $0.headPitch)
                 },
+                // Front Face without its ARKit face: lost, not the 2D fallback's angles.
+                headTurn: PostureLogRecorder.HeadTurnInput(
+                    sample: pipeline.latestSample, baseline: baseline, camera: cameraMode),
                 face: cameraMode == .frontFace
                     ? { faceService.faceSamples.summary(from: $0, to: $1) }
                     : { _, _ in nil },
@@ -1241,6 +1471,7 @@ class AppModel: ObservableObject {
             nudgeRepeat: pipeline.nudgeRepeat, now: now)
         postureLogStore.append(events)
         considerAlertness(metricsLines, now: now)
+        considerLunch(metricsLines, now: now)
         postureLogFolder.saveIfDue(now: now)
     }
 
@@ -1327,9 +1558,11 @@ class AppModel: ObservableObject {
             .store(in: &cancellables)
 
         // Moments Dave marks on the Watch during a session (2026-11-27), at the time he tapped.
+        // The Eating tile's mark also paces the eating check (2026-12-02).
         watchService.markReceived
             .sink { [weak self] mark in
                 self?.postureLogStore.append([PostureLogRecorder.markEvent(mark)])
+                if AppModel.eatingMarks.contains(mark.what) { self?.eatingTileTapped(at: mark.at) }
             }
             .store(in: &cancellables)
 
@@ -1346,6 +1579,14 @@ class AppModel: ObservableObject {
             .store(in: &cancellables)
         watchService.alertnessPromptDropped
             .sink { [weak self] dropped in self?.alertnessPromptDropped(id: dropped.id, lateBy: dropped.lateBy) }
+            .store(in: &cancellables)
+
+        // "Eating?" answered on the Watch: a button, or the Eating tile with the question open.
+        watchService.eatingAnswerReceived
+            .sink { [weak self] answer in self?.receiveLunchAnswer(answer.eating, id: answer.id, at: answer.at) }
+            .store(in: &cancellables)
+        watchService.eatingQuestionDropped
+            .sink { [weak self] dropped in self?.lunchQuestionDropped(id: dropped.id, lateBy: dropped.lateBy) }
             .store(in: &cancellables)
 
         // Silencing nudges from the Watch, and telling it when a silence ends.
@@ -1691,6 +1932,8 @@ class AppModel: ObservableObject {
     private var lastJevAttemptAt: Date?
 
     static let jevProxyEndpoint = URL(string: "https://jev-proxy.quantaware.workers.dev/classify")!
+    /// The proxy itself, for its other routes (the eating check's `/lunch`).
+    static let jevProxyBase = jevProxyEndpoint.deletingLastPathComponent()
 
     /// How Jev calls leave the app. Swappable so tests never reach the network. Read once, when
     /// the first classification builds the client.

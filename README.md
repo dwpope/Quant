@@ -5,7 +5,7 @@
 [![Jev Proxy](https://github.com/dwpope/Quant/actions/workflows/jev-proxy.yml/badge.svg)](https://github.com/dwpope/Quant/actions/workflows/jev-proxy.yml)
 [![Secrets Guard](https://github.com/dwpope/Quant/actions/workflows/secrets-guard.yml/badge.svg)](https://github.com/dwpope/Quant/actions/workflows/secrets-guard.yml)
 
-A real-time posture monitoring iOS app that uses the front camera and Apple's Vision framework to track body positioning and nudge you when you slouch. **All detection, scoring and nudging runs on-device.** One optional experiment, **off by default**, can send derived posture numbers to a cloud classifier — see [Privacy and network](#privacy-and-network).
+A real-time posture monitoring iOS app that uses the front camera and Apple's Vision framework to track body positioning and nudge you when you slouch. **All detection, scoring and nudging runs on-device.** Two optional experiments, both **off by default**, send data off the phone: one sends derived posture numbers to a cloud classifier, and the eating check sends a small photo — see [Privacy and network](#privacy-and-network).
 
 (Codebase is internally named Quant — repo, Xcode project, and source folders still use that name; only the user-facing app brand is "Aware".)
 
@@ -23,6 +23,8 @@ Aware sits on your desk (phone on a stand) and watches your upper body through t
 
 **Hydration** — A card under the posture band shows today's water from Apple Health against a 2 L goal: the total rising over the same span as the posture band, a dashed pace line (0 at 09:00, rising to 1.5 L at 17:00), the away stretches shaded grey, and when you last drank. It asks for Health access the first time it shows, keeps up with drinks logged elsewhere (the Home Screen shortcut, the Health app) without a relaunch, and says plainly when Health is off. Tap it for today's drinks: add one, or change or delete one Aware saved; drinks from Shortcuts or other apps are changed in the Health app. The calm view shows the same in a line. There are no reminders. The camera's sip counting was removed (it couldn't tell how much you drank); a load-cell coaster that weighs your bottle comes next.
 
+**Alertness experiment** — A two-week experiment (Settings → Alertness check): in Prompt the Watch asks now and then how alert you are (Sharp, OK, Fading, Sleepy; its tiles take a rating any time) and the phone sometimes offers a short reaction test; Log only notes when it would have asked. The posture log adds what might go with feeling sharp or fading: long blinks and yawns, looking away from the screen (logged in every camera mode; only Front (Face) can prompt on it), last night's sleep from Apple Health, and, with the eating check on, when you're eating. `scripts/alertness_report.py` reads it back (see [Alertness report](#alertness-report)).
+
 **Thermal adaptation** — Frame rate scales dynamically with device temperature (10 → 5 → 2 FPS), with full pause at critical thermal state (the camera stops too, and starts again once the phone cools; switching camera in the meantime waits for it), so the phone doesn't overheat during long sessions.
 
 ## Privacy and network
@@ -30,16 +32,17 @@ Aware sits on your desk (phone on a stand) and watches your upper body through t
 **Everything that actually judges your posture runs on your device.** Pose detection, the five
 posture metrics, the state machine and the nudge decisions all execute locally, with no network
 call and no account. That is the app as shipped and as used. The camera's video stays on the
-phone and isn't saved. Water in Apple Health is read and written on the phone only: today's
-drinks for the hydration card, and the drinks you add or change there. The posture log stays
+phone and isn't saved; only the eating check below, when on, sends a still from it. Apple Health is used on the phone only: water
+is read and written (today's drinks for the hydration card, and the drinks you add or change there), and, for the alertness
+check when it isn't Off, sleep is read (the last few nights, never written). The posture log stays
 on the phone unless you choose a folder for it (Settings, Posture Log): each day's file is then
 copied there as it's written, to your own iCloud Drive for example. Off until you choose one. Both apps carry a privacy manifest (`PrivacyInfo.xcprivacy`) giving the
 App Store's required reasons for the APIs they use: settings in UserDefaults, file dates for
 Stored Data, and the uptime clock that times camera frames. It declares no tracking and no data
-collected, which holds while the Jev classifier below is off; an App Store build that keeps the
+collected, which holds while the Jev classifier and the eating check below are both off; an App Store build that keeps the
 toggle would need to declare what it sends.
 
-There is one exception, and it is opt-in:
+There are two exceptions, both opt-in:
 
 **The Jev classifier (experimental, off by default).** A toggle in the debug HUD labelled *Jev
 classifier* (tap the chevron beside *Recalibrate* if the panel is collapsed) enables an experiment that asks a cloud model to classify posture, so its answers can
@@ -49,8 +52,8 @@ remains the only thing that does.
 
 When it is enabled, each classification sends **ten derived numbers** (head yaw/pitch/roll, a
 torso angle, and six calibration-relative deltas, including how far the shoulders have sunk in the
-frame) plus a tracking-quality label and the camera mode. **No image, video or audio ever leaves the device** — there is no imagery in the payload at
-all. Those numbers go to a Cloudflare Worker under this project's control, which forwards **eight**
+frame) plus a tracking-quality label and the camera mode. **The classifier sends no image, video or audio** — there is no imagery in its payload at
+all; the eating check below is the one thing that sends a photo. Those numbers go to a Cloudflare Worker under this project's control, which forwards **eight**
 of them and the tracking label to [TypeSafe](https://typesafe.ai)'s Jev API in the United States.
 It drops the torso angle, the torso-lean delta and the camera mode, which never varied across
 five device sessions. TypeSafe states it does not train
@@ -63,7 +66,9 @@ sent, the calibration baseline it was relative to, both verdicts, and your adjud
 files are sandbox-private and are not shared anywhere, but they are included in device backups and
 are not pruned automatically.
 
-If you would rather none of this exist in your build, leave the toggle alone — or remove
+**The eating check (off by default).** When you turn it on, the camera's video still stays on the phone, but a small still (280 pixels on its short side) is sent, at most once every 10 minutes, to your own Jev proxy, which forwards it to TypeSafe's Jev to ask whether you're eating. Nothing is kept on the phone or the proxy: the photo is never saved or logged, only the answer.
+
+If you would rather none of this exist in your build, leave the toggle alone (the eating check is likewise off by default, and Settings → Eating check (sends a photo), the switch just below Alertness check, turns it off) — or remove
 `Quant/Models/JevComparisonStore.swift`, the Jev block in `Quant/AppModel.swift` and the Jev
 section in `Quant/Views/DebugOverlayView.swift`, which is the whole of it.
 
@@ -88,7 +93,7 @@ Quant/                 ← iOS app target
 QuantWatch Watch App/  ← watchOS companion
 ```
 
-**~56,000 lines of Swift** across 321 files, tests included. All tests pass: **893** in the `PostureLogic` package (`cd PostureLogic && swift test`, 2 of them skipped), **712** in the app target and **177** in the Watch app (commands below), plus **69** for the Jev Worker (`cd jev-proxy && npm test`).
+**~59,700 lines of Swift** across 340 files, tests included (tracked `.swift` files plus the new untracked ones, counted with `wc -l`). All tests pass: **949** in the `PostureLogic` package (`cd PostureLogic && swift test`, 2 of them skipped), **785** in the app target and **207** in the Watch app (commands below), plus **88** for the Jev Worker (`cd jev-proxy && npm test`) and **24** for the alertness report (`python3 -m unittest discover -s scripts -p 'test_*.py'`).
 
 ## Technical Decisions
 
@@ -141,6 +146,10 @@ xcodebuild test -project Quant.xcodeproj -scheme "QuantWatch Watch App" \
 If a simulator name matches more than one device, pass `id=<UDID>` instead (`xcrun simctl list devices`). On a simulator that has never been granted camera access, the app suite waits forever behind the permission alert, so grant it once first: `xcrun simctl privacy <UDID> grant camera net.davepope.Quant`.
 
 Test coverage includes unit tests for each engine in isolation, integration tests wiring multiple engines via Pipeline, golden recording replay tests for deterministic output verification, long-run stability tests, Codable migration tests for backward compatibility and model value tests for core types (TrackingQuality, DepthConfidence, Baseline, PostureState).
+
+### Alertness report
+
+`python3 scripts/alertness_report.py [FOLDER] [--force]` reads every `posture-log-*.jsonl` in FOLDER (default `~/Documents/Claude/jev-sessions/aware-log/`) and prints Markdown: counts, the signals before ratings and tests, dip times, sleep and eating effects, Jev's eating guesses and the prompt lines. Looking away is read from Front (Face) windows only. It prints "Waiting for 40 ratings … and 15 complete tests …" until there is enough; `--force` writes every section anyway. Python 3 standard library only; its tests run with `python3 -m unittest discover -s scripts -p 'test_*.py'`.
 
 ### CI
 

@@ -44,7 +44,10 @@ final class AlertnessWatchTests: XCTestCase {
         XCTAssertNil(WatchConnectivityService.alertnessDropped(from: ["type": "alertnessDropped", "id": 5.0]))
     }
 
-    func test_lunchIsAKnownMark() {
+    /// The Eating tile's mark (2026-12-02), and "lunch" from a Watch still on the old build.
+    func test_eatingAndLunchAreKnownMarks() {
+        XCTAssertEqual(WatchConnectivityService.sessionMark(from: ["type": "mark", "what": "eating", "at": 1.0])?.what,
+                       "eating")
         XCTAssertNotNil(WatchConnectivityService.sessionMark(from: ["type": "mark", "what": "lunch", "at": 1.0]))
     }
 

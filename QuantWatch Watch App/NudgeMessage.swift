@@ -106,13 +106,34 @@ extension NudgeMessage {
         return content
     }
 
+    /// "Eating?" (2026-12-02): its buttons come from the category; `id` says which of the phone's
+    /// questions an answer is for.
+    static func eatingQuestionContent(id: TimeInterval) -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title = EatingRemote.title
+        content.sound = .default
+        content.categoryIdentifier = EatingRemote.categoryIdentifier
+        content.userInfo = ["id": id]
+        return content
+    }
+
+    /// The same notification once answered: no buttons, and "Logged".
+    static func eatingAnsweredContent(id: TimeInterval) -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title = EatingRemote.title
+        content.body = EatingRemote.answeredBody
+        content.userInfo = ["id": id]
+        return content
+    }
+
     /// With the app open: a nudge shows as a banner, without a sound because the app has already
     /// buzzed; only listed when the app is showing it already (2026-11-09). The app posts nothing
     /// else; anything else stays hidden, as before.
     static func presentationOptions(forIdentifier identifier: String,
                                     userInfo: [AnyHashable: Any] = [:]) -> UNNotificationPresentationOptions {
         if identifier == SeatChangeRemote.notificationIdentifier
-            || identifier == AlertnessRemote.notificationIdentifier { return [.banner, .list] }
+            || identifier == AlertnessRemote.notificationIdentifier
+            || identifier == EatingRemote.notificationIdentifier { return [.banner, .list] }
         guard identifier.hasPrefix(identifierPrefix) else { return [] }
         return userInfo[onScreenKey] as? Bool == true ? [.list] : [.banner, .list]
     }

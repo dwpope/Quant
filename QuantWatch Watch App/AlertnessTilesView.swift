@@ -2,24 +2,24 @@
 //  AlertnessTilesView.swift
 //  QuantWatch Watch App
 //
-//  The second screen: rate your alertness unprompted, or mark lunch.
+//  The second screen: rate your alertness unprompted, or mark eating.
 //
 
 import SwiftUI
 
-/// Four ratings and Lunch on one screen, no scrolling (2026-12-02). A tap with no prompt behind it
+/// Four ratings and Eating on one screen, no scrolling (2026-12-02). A tap with no prompt behind it
 /// is a self-started rating; with a prompt open it answers that prompt, and the page says what
-/// happens next for two seconds (2026-12-02 fix wave). Lunch is a mark. The tiles are plain: the
+/// happens next for two seconds (2026-12-02 fix wave). Eating is a mark. The tiles are plain: the
 /// design forbids a colour that grades the answers.
 struct AlertnessTilesView: View {
     @ObservedObject var sessionDelegate: WatchSessionDelegate
-    /// The tile that just took a tap (a rating's raw value, or "lunch"), to show a tick for a second.
+    /// The tile that just took a tap (a rating's raw value, or "eating"), to show a tick for a second.
     @State private var justTapped: String?
     /// "Test ready on your phone" or "Logged", after a tile answered a prompt.
     @State private var answered: String?
 
     private let spacing: CGFloat = 4
-    private let lunch = "lunch"
+    private let eating = "eating"
 
     var body: some View {
         GeometryReader { geometry in
@@ -36,12 +36,12 @@ struct AlertnessTilesView: View {
                         .accessibilityLabel(Text(rating.title))
                     }
                 }
-                Button { tap(lunch) { sessionDelegate.sendLunch() } } label: {
-                    tile(title: "Lunch", symbol: justTapped == lunch ? "checkmark" : "fork.knife")
+                Button { tap(eating) { sessionDelegate.tapEating() } } label: {
+                    tile(title: "Eating", symbol: justTapped == eating ? "checkmark" : "fork.knife")
                 }
                 .buttonStyle(TileStyle(colour: .gray))
                 .frame(height: rowHeight)
-                .accessibilityLabel(Text("Lunch"))
+                .accessibilityLabel(Text("Eating"))
             }
         }
         .overlay {

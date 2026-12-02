@@ -32,7 +32,7 @@ So this build is **a personal experiment**. It collects Dave's ratings and react
 - **Work every idea from the 12-02 list into the design, except two** (Dave):
   - no Mac app: it's a work MacBook
   - no Coffee mark: he doesn't drink it
-- **Lunch is spotted by Jev from a photo and confirmed on the Watch** (Dave, 12-02).
+- **Eating is spotted by Jev from a photo and confirmed on the Watch** (Dave, 12-02: first lunch, then any eating, since he eats at odd hours and has muesli at his desk too).
 - **Tests are 3 minutes, 4 a day to start** (Dave, 12-02).
 - **Approved by Dave 2026-12-02,** before the move of the test to the phone, which he then chose.
 - **All camera modes**, strongest in Front Face (Dave asked for all modes).
@@ -85,15 +85,15 @@ New:
   - **Face or body lost while he's present** is logged as its own share, neither away nor attentive.
   - **Front Face** uses ARKit head angles and can lead a prompt. **Other modes** use the existing 2D head yaw, log only: it's too rough to lead a prompt.
 - **Sleep facts** (Dave wears his Watch at night), read from Apple Health once at session start: time asleep in the main sleep that ended today (naps left out), the 3-night average, and the wake time. This is a new Health permission; the app reads only water today. Written to the `settings` line. Never shown as a prediction. If Health access is refused or there's no data, the fields are left out.
-- **Lunch,** asked for by Dave (12-02): Jev looks at a photo, and the Watch asks him to confirm. He usually eats at his desk.
-  - **When a photo is taken:** between 11:30 and 14:30, during a session, while he's present, at most one every 5 minutes and 12 a day, until lunch is confirmed for the day.
-  - **What is sent:** one still from the camera Aware is already using, shrunk to the smallest size Jev accepts (280 pixels on the short side), through the existing proxy. The photo is not saved on the phone, in the log or in the proxy.
-  - **The question to Jev:** one yes-or-no judgement, "Is the person eating a meal?". At a probability of 0.7 or more (a first guess), the Watch buzzes with "Eating lunch?" and Yes / No.
-  - **After Yes,** lunch is logged at the photo's time and nothing more is sent that day. **After No,** no photo is sent for 30 minutes.
+- **Eating,** asked for by Dave (12-02): Jev looks at a photo, and the Watch asks him to confirm. He usually eats at his desk, at odd hours, and not only lunch (muesli too), so it is about eating anything, not lunch.
+  - **When a photo is taken:** at any time of day during a session, while he's present and no test is running, at most one every 10 minutes and 60 a day.
+  - **What is sent:** one still from the camera Aware is already using, shrunk to 280 pixels on the short side, through the existing proxy. The photo is not saved on the phone, in the log or in the proxy.
+  - **The question to Jev:** one yes-or-no judgement, "Is the person eating?". At a probability of 0.7 or more (a first guess), the Watch buzzes with "Eating?" and Yes / No.
+  - **After Yes,** an eating line is logged at the photo's time and no photo is sent for 60 minutes. **After No,** no photo for 30 minutes.
   - **The log records** each probability and each answer, never the photo.
   - **Its own switch, off by default,** separate from the Jev posture switch: until now only numbers have left the phone, and this sends a picture of Dave at his desk.
   - **Jev's image reading is preview quality** by TypeSafe's own description (docs read 12-02), and its request format may change. If the check fails or is off, nothing breaks.
-  - **A Lunch tile** on the Watch's second screen stays as the manual route.
+  - **An Eating tile** on the Watch's second screen (it was "Lunch") is the manual route.
 - **Posture as a tiredness sign needs no new logging.** Minutes from a break to the first slouch, and slouched share per 10 minutes, come from the existing lines.
 
 ### 4. When the Watch prompts
@@ -110,7 +110,7 @@ New:
   - after 45 minutes without a break, "double" becomes "one and a half times"; time never prompts alone
 - **Gentler lines are logged as would-prompts,** as the seat check does: one and a half times where the line is double.
 - **Readings taken while he looks down, or with the face poorly tracked, are left out** of the eye signs.
-- **Budget:** at most 3 sign-led and 3 random rating prompts a day, and 1 of either in any 30 minutes. The lunch question is outside this budget; test invitations follow section 2 and always come after a rating.
+- **Budget:** at most 3 sign-led and 3 random rating prompts a day, and 1 of either in any 30 minutes. The eating question is outside this budget; test invitations follow section 2 and always come after a rating.
 - **An unanswered prompt** expires after 5 minutes, is logged as unanswered and counts against the budget. A prompt that reaches the Watch more than 2 minutes late is dropped and logged. A rating is dated at the tap.
 - **After a rating of Fading or Sleepy,** the Watch suggests a short break ("Time for a 2-minute walk?"). This is the only advice in this build.
 - **A setting: Off / Log only / Prompt,** as the seat check has. Log only writes would-prompts and sends nothing.
@@ -125,8 +125,8 @@ New:
 - Built from the posture logs in `~/Documents/Claude/jev-sessions/aware-log/`.
 - **For each signal:** how it differs between Sharp/OK and Fading/Sleepy ratings, and between fast and slow tests, in the 5 and 15 minutes before each.
 - **Dip times:** ratings and test speed by time of day and by time since a break.
-- **Sleep and lunch:** whether short nights or lunch shift the above.
-- **Jev's lunch guesses** against Dave's Yes and No answers.
+- **Sleep and eating:** whether short nights or eating shift the above.
+- **Jev's eating guesses** against Dave's Yes and No answers.
 - **Honest about counts:** each comparison states how many ratings and tests it rests on. The report waits for at least 40 ratings and 15 complete tests.
 
 ## Goals

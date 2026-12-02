@@ -119,10 +119,11 @@ enum AlertnessRemote {
         return message
     }
 
-    /// Lunch is a mark on the phone, dated at the tap. It isn't a `SessionMark`, which would put a
-    /// tile on the first screen's grid.
-    static func lunchMessage(at: Date) -> [String: Any] {
-        ["type": "mark", "what": "lunch", "at": at.timeIntervalSince1970]
+    /// Eating is a mark on the phone, dated at the tap. It isn't a `SessionMark`, which would put a
+    /// tile on the first screen's grid. "eating" since 2026-12-02 (it was "lunch"; Dave eats at odd
+    /// hours, and not only lunch); the phone takes either.
+    static func eatingMessage(at: Date) -> [String: Any] {
+        ["type": "mark", "what": "eating", "at": at.timeIntervalSince1970]
     }
 
     /// Tells the phone a prompt arrived too late to show, and by how much.

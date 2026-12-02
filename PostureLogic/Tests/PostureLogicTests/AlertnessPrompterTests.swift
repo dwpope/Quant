@@ -32,6 +32,7 @@ final class AlertnessPrompterTests: XCTestCase {
     @discardableResult
     private func feed(_ p: inout AlertnessPrompter, from start: TimeInterval, for seconds: TimeInterval,
                       slouched: Float = 0, longBlinksPerMinute: Double? = nil, yawns: Int? = nil,
+                      turned: Float? = nil, lookDown: Float? = nil,
                       sinceBreak: Float = 10, present: Bool = true) -> [AlertnessPrompt] {
         var out: [AlertnessPrompt] = []
         var t = start
@@ -43,7 +44,8 @@ final class AlertnessPrompterTests: XCTestCase {
                 blinkCarry -= Double(blinks!)
             }
             let w = AlertnessWindow(t: t, present: present, slouchedShare: slouched, longBlinks: blinks,
-                                    yawns: yawns, sinceBreakMinutes: sinceBreak)
+                                    yawns: yawns, sinceBreakMinutes: sinceBreak,
+                                    turnedShare: turned, lookDownShare: lookDown)
             if let prompt = p.consider(w) { out.append(prompt) }
             t += 10
         }
@@ -89,6 +91,57 @@ final class AlertnessPrompterTests: XCTestCase {
         // The gentler 1.25x line is crossed first and is only logged.
         XCTAssertEqual(summary(prompts), ["slouch would:true test:false", "slouch would:false test:false"])
         XCTAssertLessThan(prompts[0].id, prompts[1].id)
+    }
+
+    func test_turnedShareDoubling_promptsLookAway() {
+        var (p, t0) = started()
+        feed(&p, from: t0, for: 20 * 60, turned: 0.10)
+        let prompts = feed(&p, from: t0 + 1200, for: 300, turned: 0.30)
+        XCTAssertEqual(summary(prompts), ["lookAway would:false test:false"])
+        XCTAssertEqual(prompts.first?.evidence?.ratio, 2)
+        XCTAssertEqual(prompts.first?.evidence?.level ?? 0, 0.10, accuracy: 0.001)
+    }
+
+    func test_turnedShareDoubledUnderTheFloor_isSilent() {
+        var (p, t0) = started()
+        feed(&p, from: t0, for: 20 * 60, turned: 0.05)
+        XCTAssertEqual(feed(&p, from: t0 + 1200, for: 300, turned: 0.15), [])
+    }
+
+    func test_noTurnedShare_neverLooksAway() {
+        var (p, t0) = started()
+        feed(&p, from: t0, for: 20 * 60)
+        XCTAssertEqual(feed(&p, from: t0 + 1200, for: 600), [])
+    }
+
+    func test_lookAway_oneAndAHalfTimes_isAWouldPrompt_andAfterABreakless45_prompts() {
+        var (p, t0) = started()
+        feed(&p, from: t0, for: 20 * 60, turned: 0.20)
+        let would = feed(&p, from: t0 + 1200, for: 300, turned: 0.32)
+        XCTAssertEqual(summary(would), ["lookAway would:true test:false"])
+        var (q, u0) = started()
+        feed(&q, from: u0, for: 20 * 60, turned: 0.20, sinceBreak: 50)
+        let long = feed(&q, from: u0 + 1200, for: 300, turned: 0.32, sinceBreak: 50)
+        XCTAssertEqual(summary(long), ["lookAway would:true test:false", "lookAway would:false test:false"])
+    }
+
+    func test_lookedDownWindows_areLeftOutOfTheEyeSigns() {
+        var (p, t0) = started()
+        feed(&p, from: t0, for: 20 * 60, longBlinksPerMinute: 0.2, lookDown: 0)
+        // Long blinks rise only while looking down (a phone, a keyboard): no sign, would or real.
+        XCTAssertEqual(feed(&p, from: t0 + 1200, for: 300, longBlinksPerMinute: 1.5, lookDown: 0.6), [])
+        var (q, u0) = started()
+        feed(&q, from: u0, for: 20 * 60, yawns: 0, lookDown: 0)
+        XCTAssertEqual(feed(&q, from: u0 + 1200, for: 600, yawns: 1, lookDown: 0.6), [])
+    }
+
+    func test_lookedDownWindows_leftOutOfTheLevelToo() {
+        var (p, t0) = started()
+        // Looked-down time had many blinks; level comes from the upright windows only (0.2/min).
+        feed(&p, from: t0, for: 10 * 60, longBlinksPerMinute: 3, lookDown: 0.9)
+        feed(&p, from: t0 + 600, for: 10 * 60, longBlinksPerMinute: 0.2, lookDown: 0.1)
+        let prompts = feed(&p, from: t0 + 1200, for: 300, longBlinksPerMinute: 1.2, lookDown: 0.1)
+        XCTAssertEqual(summary(prompts.filter { !$0.would }), ["longBlinks would:false test:false"])
     }
 
     func test_longBlinksNeedOneAMinute() {

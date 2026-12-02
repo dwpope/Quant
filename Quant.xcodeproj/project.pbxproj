@@ -664,8 +664,8 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Aware;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Aware uses the camera to see how you're sitting. The video stays on this iPhone and isn't saved.";
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "Aware reads the water you log in Apple Health to show today's total beside your posture.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Aware uses the camera to see how you're sitting. The video stays on this iPhone and isn't saved, unless you turn on the eating check, which sends a small photo through your Jev proxy to TypeSafe's Jev.";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "Aware reads the water you log in Apple Health to show today's total beside your posture, and last night's sleep for the alertness check.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Aware saves the drinks you add here to Apple Health as water.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -703,8 +703,8 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Aware;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Aware uses the camera to see how you're sitting. The video stays on this iPhone and isn't saved.";
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "Aware reads the water you log in Apple Health to show today's total beside your posture.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Aware uses the camera to see how you're sitting. The video stays on this iPhone and isn't saved, unless you turn on the eating check, which sends a small photo through your Jev proxy to TypeSafe's Jev.";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "Aware reads the water you log in Apple Health to show today's total beside your posture, and last night's sleep for the alertness check.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Aware saves the drinks you add here to Apple Health as water.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;

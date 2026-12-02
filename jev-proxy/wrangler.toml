@@ -47,3 +47,15 @@ namespace_id = "1001"
   [ratelimits.simple]
   limit = 30
   period = 60
+
+# /lunch's own limiter (2026-12-02): each photo is paid for on the TypeSafe key, and the app sends
+# at most one per 10 minutes, so 6/min is already generous. A namespace of its own keeps it apart
+# from /classify's 30/min: photos can't spend that budget, and a /classify flood can't block the
+# eating check. Same period, so RATE_WINDOW_SECONDS covers both.
+[[ratelimits]]
+name = "LUNCH_RATE_LIMITER"
+namespace_id = "1002"
+
+  [ratelimits.simple]
+  limit = 6
+  period = 60

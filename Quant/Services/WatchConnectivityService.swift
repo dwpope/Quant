@@ -86,6 +86,16 @@ final class WatchConnectivityService: NSObject {
     let alertnessRatingReceived = PassthroughSubject<AlertnessRatingReport, Never>()
     /// The Watch dropped a prompt that reached it too late to show.
     let alertnessPromptDropped = PassthroughSubject<(id: TimeInterval, lateBy: TimeInterval), Never>()
+    /// Dave's answer to "Eating?" from the Watch: a notification button, or the Eating tile with the
+    /// question open (2026-12-02).
+    struct EatingAnswerReport: Equatable, Sendable {
+        let eating: Bool
+        let id: TimeInterval
+        let at: Date
+    }
+    let eatingAnswerReceived = PassthroughSubject<EatingAnswerReport, Never>()
+    /// The Watch dropped an "Eating?" that reached it too late to show (2026-12-02 fix wave).
+    let eatingQuestionDropped = PassthroughSubject<(id: TimeInterval, lateBy: TimeInterval), Never>()
 
     /// Called with the Watch's answer to the seat-change question and the id of the question it
     /// answers (2026-11-23). The phone decides whether it's still the open one.
@@ -284,6 +294,7 @@ final class WatchConnectivityService: NSObject {
     /// send fails). Returns how it left, for the posture log. Shared by the seat question and the
     /// alertness prompt.
     private func sendOrQueue(_ message: [String: Any], what: String) -> SeatQuestionDelivery {
+        if let outgoingHook { return outgoingHook(message) }
         let supported = WCSession.isSupported()
         let session: WCSession? = supported ? WCSession.default : nil
         let route = Self.seatQuestionRoute(isSupported: supported, isPaired: session?.isPaired ?? false,
@@ -301,6 +312,34 @@ final class WatchConnectivityService: NSObject {
             session.transferUserInfo(message)
         }
         return route
+    }
+
+    /// Tests set this to see what would leave for the Watch, since the simulator has none. It
+    /// replaces the send.
+    var outgoingHook: (([String: Any]) -> SeatQuestionDelivery)?
+
+    /// Asks "Eating?" on the Watch, or closes the question (2026-12-02). `id` is the check's photo
+    /// time; `sentAt` lets the Watch drop one that arrives more than 120 s late. The Watch's
+    /// `EatingRemote.question(from:)` reads it.
+    static func eatingQuestionMessage(open: Bool, id: TimeInterval, sentAt: Date) -> [String: Any] {
+        ["type": "eatingQuestion", "open": open, "id": id, "sentAt": sentAt.timeIntervalSince1970]
+    }
+
+    /// Send the question's state, routed as the seat question is.
+    @discardableResult
+    func sendEatingQuestion(open: Bool, id: TimeInterval, sentAt: Date) -> SeatQuestionDelivery {
+        sendOrQueue(Self.eatingQuestionMessage(open: open, id: id, sentAt: sentAt), what: "Eating question")
+    }
+
+    /// The Watch's Yes or No to "Eating?", with the question's id, or nil when the message isn't a
+    /// well-formed answer. The Watch's `EatingRemote.answerMessage` writes it.
+    nonisolated static func eatingAnswer(from message: [String: Any]) -> EatingAnswerReport? {
+        guard message["type"] as? String == "eatingAnswer",
+              let answer = message["answer"] as? String, answer == "yes" || answer == "no",
+              let id = (message["id"] as? NSNumber)?.doubleValue,
+              let at = (message["at"] as? NSNumber)?.doubleValue
+        else { return nil }
+        return EatingAnswerReport(eating: answer == "yes", id: id, at: Date(timeIntervalSince1970: at))
     }
 
     /// Asks "How alert are you?" on the Watch, or closes the prompt (2026-12-02). `id` is the
@@ -340,6 +379,16 @@ final class WatchConnectivityService: NSObject {
         return (id, lateBy)
     }
 
+    /// The Watch's word that "Eating?" came too late to show, and by how many seconds. The
+    /// Watch's `EatingRemote.droppedMessage` writes it.
+    nonisolated static func eatingDropped(from message: [String: Any]) -> (id: TimeInterval, lateBy: TimeInterval)? {
+        guard message["type"] as? String == "eatingDropped",
+              let id = (message["id"] as? NSNumber)?.doubleValue,
+              let lateBy = (message["lateBy"] as? NSNumber)?.doubleValue
+        else { return nil }
+        return (id, lateBy)
+    }
+
     /// The Watch's answer to the question, with the question's id, or nil when the message isn't a
     /// well-formed answer. Only the two answers the Watch offers count. The Watch's
     /// `SeatChangeRemote.answerMessage` writes it.
@@ -352,10 +401,11 @@ final class WatchConnectivityService: NSObject {
         return (answer, id)
     }
 
-    /// The marks the Watch offers (2026-11-27); its `SessionMark` writes them. "lunch" (2026-12-02)
-    /// comes from its alertness screen, not `SessionMark`.
+    /// The marks the Watch offers (2026-11-27); its `SessionMark` writes them. "eating" (2026-12-02)
+    /// comes from its alertness screen, not `SessionMark`, and "lunch" from that screen on a Watch
+    /// still on the build before it was renamed.
     nonisolated static let sessionMarks: Set<String> = ["lookingDown", "craning", "movedSeat", "yawning", "sluggish",
-                                            "sittingWell", "lunch"]
+                                            "sittingWell", "eating", "lunch"]
 
     /// A mark from the Watch, dated when Dave tapped it, or nil when the message isn't a
     /// well-formed mark. A queued mark can arrive minutes late; its time is the tap's.
@@ -564,8 +614,10 @@ extension WatchConnectivityService: WCSessionDelegate {
         let mark = Self.sessionMark(from: userInfo)
         let rating = Self.alertnessRating(from: userInfo)
         let dropped = Self.alertnessDropped(from: userInfo)
+        let eating = Self.eatingAnswer(from: userInfo)
+        let eatingDropped = Self.eatingDropped(from: userInfo)
         guard arrival != nil || banner != nil || times != nil || mark != nil
-                || rating != nil || dropped != nil else { return }
+                || rating != nil || dropped != nil || eating != nil || eatingDropped != nil else { return }
         Task { @MainActor in
             if let arrival { nudgeArrived.send(arrival) }
             if let banner { nudgeBannerReported.send(banner) }
@@ -573,6 +625,8 @@ extension WatchConnectivityService: WCSessionDelegate {
             if let mark { markReceived.send(mark) }
             if let rating { alertnessRatingReceived.send(rating) }
             if let dropped { alertnessPromptDropped.send(dropped) }
+            if let eating { eatingAnswerReceived.send(eating) }
+            if let eatingDropped { eatingQuestionDropped.send(eatingDropped) }
         }
     }
 
@@ -585,6 +639,8 @@ extension WatchConnectivityService: WCSessionDelegate {
         if let mark = Self.sessionMark(from: userInfo) { markReceived.send(mark) }
         if let rating = Self.alertnessRating(from: userInfo) { alertnessRatingReceived.send(rating) }
         if let dropped = Self.alertnessDropped(from: userInfo) { alertnessPromptDropped.send(dropped) }
+        if let eating = Self.eatingAnswer(from: userInfo) { eatingAnswerReceived.send(eating) }
+        if let dropped = Self.eatingDropped(from: userInfo) { eatingQuestionDropped.send(dropped) }
     }
 
     // MARK: - Message Handling
@@ -622,6 +678,10 @@ extension WatchConnectivityService: WCSessionDelegate {
             if let rating = Self.alertnessRating(from: message) { alertnessRatingReceived.send(rating) }
         case "alertnessDropped":
             if let dropped = Self.alertnessDropped(from: message) { alertnessPromptDropped.send(dropped) }
+        case "eatingAnswer":
+            if let eating = Self.eatingAnswer(from: message) { eatingAnswerReceived.send(eating) }
+        case "eatingDropped":
+            if let dropped = Self.eatingDropped(from: message) { eatingQuestionDropped.send(dropped) }
         default:
             if let command = JevRemote.Command(message: message) {
                 jevRemoteCommand.send(command)

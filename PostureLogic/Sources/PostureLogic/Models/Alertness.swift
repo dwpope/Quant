@@ -8,7 +8,7 @@ public enum AlertnessMode: String, Codable, CaseIterable, Sendable { case off, l
 public enum AlertnessRating: String, Codable, CaseIterable, Sendable { case sharp, ok, fading, sleepy }
 
 /// What made the app ask, when it wasn't a random draw.
-public enum AlertnessSign: String, Codable, Sendable { case slouch, longBlinks, yawns }
+public enum AlertnessSign: String, Codable, Sendable { case slouch, longBlinks, yawns, lookAway }
 
 /// One 10-second metrics line, reduced to what the prompt rules read.
 public struct AlertnessWindow: Equatable, Sendable {
@@ -22,22 +22,31 @@ public struct AlertnessWindow: Equatable, Sendable {
     public let longBlinks: Int?
     public let yawns: Int?
     public let sinceBreakMinutes: Float
+    /// Share of present frames with the head turned away from the screen. Nil outside Front Face
+    /// (2026-12-02): the look-away sign only exists there.
+    public let turnedShare: Float?
+    /// Share of present frames with the chin down. Windows at 0.5 or more are left out of the eye
+    /// signs; nil counts as not looked down.
+    public let lookDownShare: Float?
 
     public init(t: TimeInterval, present: Bool, slouchedShare: Float, longBlinks: Int?,
-                yawns: Int?, sinceBreakMinutes: Float) {
+                yawns: Int?, sinceBreakMinutes: Float,
+                turnedShare: Float? = nil, lookDownShare: Float? = nil) {
         self.t = t
         self.present = present
         self.slouchedShare = slouchedShare
         self.longBlinks = longBlinks
         self.yawns = yawns
         self.sinceBreakMinutes = sinceBreakMinutes
+        self.turnedShare = turnedShare
+        self.lookDownShare = lookDownShare
     }
 }
 
 /// What a sign stood at when it led to a prompt or a would-prompt (2026-12-02 fix wave), for the
 /// log, so a line can be checked against the rule that raised it.
 public struct AlertnessEvidence: Equatable, Sendable {
-    /// Slouched share or long blinks per minute over the last 5 minutes; yawns in the last 10.
+    /// Slouched share, turned share or long blinks per minute over the last 5 minutes; yawns in the last 10.
     public let value: Float
     /// The session level it was measured against, as the rule used it (half the floor when
     /// lower). Nil for yawns, which have no level.

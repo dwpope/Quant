@@ -161,6 +161,14 @@ struct CalibrationSettingsView: View {
                         .readableSecondary()
                 }
 
+                // The eating check (2026-12-02): its own switch, off by default.
+                Section {
+                    Toggle("Eating check (sends a photo)", isOn: $appModel.lunchCheckEnabled)
+                } footer: {
+                    Text("While Aware is watching, it sends a small photo every 10 minutes through your Jev proxy to TypeSafe's Jev, to spot when you're eating. Aware and the proxy keep nothing.")
+                        .readableSecondary()
+                }
+
                 PostureLogFolderSection(folder: appModel.postureLogFolder)
 
                 Section {

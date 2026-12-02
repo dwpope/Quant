@@ -1,6 +1,6 @@
 import Foundation
 
-/// Decides when to ask Dave how alert he is (2026-12-02): on a sign (slouching, long blinks or
+/// Decides when to ask Dave how alert he is (2026-12-02): on a sign (slouching, looking away, long blinks or
 /// yawns rising against his own level this session) or at random, and whether the prompt
 /// carries a reaction test. Pure and clocked by the windows' own time. The caller feeds one
 /// window per 10-second metrics line; wiring to the Watch and the log is separate.
@@ -29,6 +29,9 @@ public struct AlertnessPrompter {
 
     private static let slouchFloor: Float = 0.20
     private static let blinkFloor: Float = 1.0
+    private static let lookAwayFloor: Float = 0.20
+    /// Eye signs leave out windows at or past this share of looked-down frames.
+    private static let lookedDownShare: Float = 0.5
     private static let ratio: Float = 2
     private static let longBreakRatio: Float = 1.5
     private static let wouldRatio: Float = 1.5
@@ -55,6 +58,8 @@ public struct AlertnessPrompter {
     private var slouchCount = 0
     private var blinkSum = 0
     private var blinkCount = 0
+    private var turnedSum: Float = 0
+    private var turnedCount = 0
 
     private var budgetDay: TimeInterval?
     private var signToday = 0
@@ -147,7 +152,7 @@ public struct AlertnessPrompter {
         let real = signs(over: realRatio, in: window)
         let soft = signs(over: softRatio, in: window).filter { real[$0.key] == nil }
         let gapPassed = lastPromptAt.map { t - $0 >= Self.gap } ?? true
-        let standing = [AlertnessSign.slouch, .longBlinks, .yawns].filter { real[$0] != nil }
+        let standing = [AlertnessSign.slouch, .longBlinks, .lookAway, .yawns].filter { real[$0] != nil }
 
         if let sign = standing.first, gapPassed && signToday < Self.signPerDay {
             signToday += 1
@@ -168,7 +173,7 @@ public struct AlertnessPrompter {
             return AlertnessPrompt(id: t, sign: sign, withTest: false, would: true, held: true,
                                    evidence: real[sign])
         }
-        for sign in [AlertnessSign.slouch, .longBlinks] where soft[sign] != nil {
+        for sign in [AlertnessSign.slouch, .longBlinks, .lookAway] where soft[sign] != nil {
             if let last = lastWould[sign], t - last < Self.wouldSpacing { continue }
             lastWould[sign] = t
             return AlertnessPrompt(id: t, sign: sign, withTest: false, would: true, evidence: soft[sign])
@@ -186,10 +191,20 @@ public struct AlertnessPrompter {
         slouchCount = 0
         blinkSum = 0
         blinkCount = 0
+        turnedSum = 0
+        turnedCount = 0
         lastWould = [:]
     }
 
-    private mutating func record(_ window: AlertnessWindow) {
+    private mutating func record(_ raw: AlertnessWindow) {
+        // Looked down (a phone, a keyboard): the eyes say nothing about tiredness, so the window
+        // stays in the other signs but its blinks and yawns are left out.
+        var window = raw
+        if (raw.lookDownShare ?? 0) >= Self.lookedDownShare {
+            window = AlertnessWindow(t: raw.t, present: raw.present, slouchedShare: raw.slouchedShare,
+                                     longBlinks: nil, yawns: nil, sinceBreakMinutes: raw.sinceBreakMinutes,
+                                     turnedShare: raw.turnedShare, lookDownShare: raw.lookDownShare)
+        }
         rise.append(window)
         recent.append(window)
         recent.removeAll { window.t - $0.t >= Self.yawnSeconds }
@@ -200,6 +215,10 @@ public struct AlertnessPrompter {
             if let blinks = first.longBlinks {
                 blinkSum += blinks
                 blinkCount += 1
+            }
+            if let turned = first.turnedShare {
+                turnedSum += turned
+                turnedCount += 1
             }
         }
     }
@@ -230,6 +249,14 @@ public struct AlertnessPrompter {
             let now = Self.perMinute(tracked.reduce(0, +), windows: tracked.count)
             if Self.reaches(now, ratio * level), Self.reaches(now, Self.blinkFloor) {
                 out[.longBlinks] = AlertnessEvidence(value: now, level: level, ratio: ratio, sinceBreakMinutes: sinceBreak)
+            }
+        }
+        let turned = rise.compactMap(\.turnedShare)
+        if turnedCount >= Self.levelWindowsNeeded, turned.count >= Self.riseWindowsNeeded {
+            let level = max(turnedSum / Float(turnedCount), Self.lookAwayFloor / 2)
+            let now = turned.reduce(0, +) / Float(turned.count)
+            if Self.reaches(now, ratio * level), Self.reaches(now, Self.lookAwayFloor) {
+                out[.lookAway] = AlertnessEvidence(value: now, level: level, ratio: ratio, sinceBreakMinutes: sinceBreak)
             }
         }
         // Yawns have no level, and so no gentler line.
