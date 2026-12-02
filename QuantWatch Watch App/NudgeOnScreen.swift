@@ -13,6 +13,8 @@ struct NudgeOnScreen: Identifiable, Equatable {
     let id = UUID()
     let body: String
     let arrivedAt: Date
+    /// "Break" for the walk line (2026-12-02 fix wave), else "Posture Check".
+    var title: String = NudgeMessage.notificationTitle
 }
 
 /// The nudge's line, large, over the app's screen, as its notification would show it.
@@ -23,7 +25,8 @@ struct NudgeOnScreenView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 10) {
-                Label(NudgeMessage.notificationTitle, systemImage: "figure.stand")
+                Label(nudge.title,
+                      systemImage: nudge.title == NudgeMessage.breakTitle ? "figure.walk" : "figure.stand")
                     .font(.headline)
                     .foregroundStyle(.yellow)
                 Text(nudge.body)

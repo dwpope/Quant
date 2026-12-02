@@ -138,6 +138,29 @@ struct CalibrationSettingsView: View {
                         .readableSecondary()
                 }
 
+                // The two-week alertness experiment (2026-12-02).
+                Section {
+                    Picker("Mode", selection: $appModel.alertnessMode) {
+                        Text("Off").tag(AlertnessMode.off)
+                        Text("Log only").tag(AlertnessMode.logOnly)
+                        Text("Prompt").tag(AlertnessMode.prompt)
+                    }
+                    Picker("Tests a day", selection: $appModel.reactionTestsPerDay) {
+                        ForEach(AppModel.reactionTestsPerDayChoices, id: \.self) { Text("\($0)").tag($0) }
+                    }
+                    Picker("Test length", selection: $appModel.reactionTestSeconds) {
+                        ForEach(AppModel.reactionTestSecondsChoices, id: \.self) { Text("\($0 / 60) min").tag($0) }
+                    }
+                    Button("Start a test now") { appModel.startReactionTestMyself() }
+                    Button("Restart the two weeks") { appModel.restartAlertnessCalibration() }
+                } header: {
+                    Text("Alertness check")
+                        .readableSecondary()
+                } footer: {
+                    Text("Prompt asks on your Watch how alert you are, now and then, and sometimes offers a short reaction test on this iPhone. Log only notes when it would have asked. Tests a day apply for the first two weeks of sessions; changing the test length starts the two weeks again.")
+                        .readableSecondary()
+                }
+
                 PostureLogFolderSection(folder: appModel.postureLogFolder)
 
                 Section {

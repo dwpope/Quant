@@ -88,7 +88,7 @@ Quant/                 ← iOS app target
 QuantWatch Watch App/  ← watchOS companion
 ```
 
-**~51,900 lines of Swift** across 302 files, tests included. All tests pass: **840** in the `PostureLogic` package (`cd PostureLogic && swift test`), **637** in the app target and **160** in the Watch app (commands below), plus **69** for the Jev Worker (`cd jev-proxy && npm test`).
+**~56,000 lines of Swift** across 321 files, tests included. All tests pass: **893** in the `PostureLogic` package (`cd PostureLogic && swift test`, 2 of them skipped), **712** in the app target and **177** in the Watch app (commands below), plus **69** for the Jev Worker (`cd jev-proxy && npm test`).
 
 ## Technical Decisions
 

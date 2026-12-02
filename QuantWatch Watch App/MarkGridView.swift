@@ -77,7 +77,7 @@ struct MarkGridView: View {
 
 /// A tile that fills its grid cell exactly. The system's bordered buttons have a taller minimum
 /// than a quarter of the smallest screen, so their rows overlapped.
-private struct TileStyle: ButtonStyle {
+struct TileStyle: ButtonStyle {
     let colour: Color
     var filled = false
     @Environment(\.isEnabled) private var isEnabled

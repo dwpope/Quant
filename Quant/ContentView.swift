@@ -12,6 +12,9 @@ struct ContentView: View {
     @EnvironmentObject var appModel: AppModel
     @State private var showSettings = false
     @State private var showVisualization = false
+    /// The reaction test's screens (2026-12-02). Shown once nothing else is presented: a cover
+    /// can't go up over the settings sheet or the figure, so those close first.
+    @State private var showReactionTest = false
 
     /// Height of the diagnostics panel, measured live. While the panel is collapsed, the cards
     /// start below it instead of under its top line.
@@ -91,12 +94,32 @@ struct ContentView: View {
             }
         }
         .animation(.default, value: appModel.seatChangeQuestion != nil)
-        .sheet(isPresented: $showSettings) {
+        .sheet(isPresented: $showSettings, onDismiss: showReactionTestIfWaiting) {
             CalibrationSettingsView()
         }
-        .fullScreenCover(isPresented: $showVisualization) {
+        .fullScreenCover(isPresented: $showVisualization, onDismiss: showReactionTestIfWaiting) {
             PostureVisualizationView()
         }
+        // The test, from its offer to "Put me back on the stand". The calibration after it starts
+        // only once the phone is back on the stand, when this has closed.
+        .fullScreenCover(isPresented: $showReactionTest) {
+            ReactionTestCover(appModel: appModel)
+        }
+        .onChange(of: appModel.reactionTestStage != nil) { _, testOn in
+            if !testOn {
+                showReactionTest = false
+            } else if showSettings || showVisualization {
+                showSettings = false
+                showVisualization = false
+            } else {
+                showReactionTest = true
+            }
+        }
+    }
+
+    /// A test offered while the settings or the figure were up shows once they've closed.
+    private func showReactionTestIfWaiting() {
+        if appModel.reactionTestStage != nil { showReactionTest = true }
     }
 
     /// At once, without a crossfade: with the camera shown, a fade would put both screens'
@@ -316,6 +339,31 @@ struct ContentView: View {
                     .tint(.white)
                     .padding(.top, 8)
             }
+        }
+    }
+}
+
+/// The reaction test's screens over the whole app (2026-12-02): the offer, the test and "Logged",
+/// then "Put me back on the stand" until the phone is still on it. No score at any point.
+private struct ReactionTestCover: View {
+    @ObservedObject var appModel: AppModel
+
+    var body: some View {
+        if appModel.reactionTestStage == .returning {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                Text("Put me back on the stand")
+                    .font(.title2)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding()
+            }
+            .statusBarHidden()
+        } else {
+            ReactionTestView(seconds: appModel.reactionTest?.seconds ?? appModel.reactionTestSeconds,
+                             onStart: { appModel.startReactionTest() },
+                             onFinish: { appModel.finishReactionTest($0) },
+                             onDecline: { appModel.declineReactionTest() })
         }
     }
 }

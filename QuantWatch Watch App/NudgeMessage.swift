@@ -26,6 +26,23 @@ enum NudgeMessage {
         message["reason"] as? String
     }
 
+    /// The walk line's reason, from the phone's `WatchConnectivityService.walkReason` (2026-12-02
+    /// fix wave). It came as a posture nudge; now it's titled "Break", plays only the plain tap
+    /// (`NudgeHaptics` has no taps for it), isn't the screen's last nudge, and its reports say so.
+    static let walkReason = "walk"
+    static let breakTitle = "Break"
+
+    /// "Break" for the walk line, else the posture nudge's title.
+    static func title(forReason reason: String?) -> String {
+        reason == walkReason ? breakTitle : notificationTitle
+    }
+
+    /// The reason a nudge's reports carry: "walk" for the walk line, none for a posture nudge, so
+    /// its reports are as they were.
+    static func reportReason(from message: [String: Any]) -> String? {
+        reason(from: message) == walkReason ? walkReason : nil
+    }
+
     /// Which repeat it is: 0 for a slouch's first nudge, 1 for the next while it goes on.
     static func repeatCount(from message: [String: Any]) -> Int {
         (message["repeat"] as? NSNumber)?.intValue ?? 0
@@ -46,9 +63,10 @@ extension NudgeMessage {
     static func notificationIdentifier() -> String { identifierPrefix + UUID().uuidString }
 
     /// `onScreen` when the app shows the nudge itself (2026-11-09), for `presentationOptions`.
-    static func notificationContent(body: String, onScreen: Bool = false) -> UNMutableNotificationContent {
+    static func notificationContent(body: String, onScreen: Bool = false,
+                                    title: String = notificationTitle) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
-        content.title = notificationTitle
+        content.title = title
         content.body = body
         content.sound = .default
         content.userInfo = [onScreenKey: onScreen]
@@ -68,12 +86,33 @@ extension NudgeMessage {
         return content
     }
 
+    /// The alertness rating (2026-12-02): its buttons come from the category; `id` says which
+    /// prompt a rating is for and `withTest` what the answer's body will say.
+    static func alertnessPromptContent(id: TimeInterval, withTest: Bool) -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title = AlertnessRemote.title
+        content.sound = .default
+        content.categoryIdentifier = AlertnessRemote.categoryIdentifier
+        content.userInfo = ["id": id, "withTest": withTest]
+        return content
+    }
+
+    /// The same notification once rated: no buttons, and a line saying what happens next.
+    static func alertnessAnsweredContent(id: TimeInterval, withTest: Bool) -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title = AlertnessRemote.title
+        content.body = AlertnessRemote.afterRating(withTest: withTest)
+        content.userInfo = ["id": id, "withTest": withTest]
+        return content
+    }
+
     /// With the app open: a nudge shows as a banner, without a sound because the app has already
     /// buzzed; only listed when the app is showing it already (2026-11-09). The app posts nothing
     /// else; anything else stays hidden, as before.
     static func presentationOptions(forIdentifier identifier: String,
                                     userInfo: [AnyHashable: Any] = [:]) -> UNNotificationPresentationOptions {
-        if identifier == SeatChangeRemote.notificationIdentifier { return [.banner, .list] }
+        if identifier == SeatChangeRemote.notificationIdentifier
+            || identifier == AlertnessRemote.notificationIdentifier { return [.banner, .list] }
         guard identifier.hasPrefix(identifierPrefix) else { return [] }
         return userInfo[onScreenKey] as? Bool == true ? [.list] : [.banner, .list]
     }
@@ -99,12 +138,13 @@ extension NudgeMessage {
     /// `via` is "message" (straight to the running app) or "queued". `appState` is the app's
     /// state when it arrived (2026-11-09), from `appState(_:)`.
     static func arrivalReport(sentAt: Date, arrivedAt: Date, via: String,
-                              wristSession: Bool, appState: String? = nil) -> [String: Any] {
+                              wristSession: Bool, appState: String? = nil, reason: String? = nil) -> [String: Any] {
         var report: [String: Any] = [
             "type": "nudgeArrived", "sentAt": sentAt.timeIntervalSince1970,
             "arrivedAt": arrivedAt.timeIntervalSince1970, "via": via, "wristSession": wristSession,
         ]
         if let appState { report["appState"] = appState }
+        if let reason { report["reason"] = reason }
         return report
     }
 }
@@ -132,13 +172,14 @@ extension NudgeMessage {
     /// is kept in Notification Center (watchOS has no alert style).
     static func bannerReport(sentAt: Date, posted: Bool, error: String?,
                              authorization: UNAuthorizationStatus, alert: UNNotificationSetting,
-                             notificationCenter: UNNotificationSetting) -> [String: Any] {
+                             notificationCenter: UNNotificationSetting, reason: String? = nil) -> [String: Any] {
         var report: [String: Any] = [
             "type": "nudgeBanner", "sentAt": sentAt.timeIntervalSince1970, "posted": posted,
             "authorization": name(authorization), "alert": name(alert),
             "notificationCenter": name(notificationCenter),
         ]
         if let error { report["error"] = error }
+        if let reason { report["reason"] = reason }
         return report
     }
 
@@ -213,7 +254,7 @@ extension NudgeMessage {
     /// Seconds after posting; nil when it didn't happen within the half minute.
     static func notificationReport(sentAt: Date, onScreen: Bool, offeredAfter: TimeInterval?,
                                    offeredAs: String?, listedAfter: TimeInterval?,
-                                   datedAfter: TimeInterval?) -> [String: Any] {
+                                   datedAfter: TimeInterval?, reason: String? = nil) -> [String: Any] {
         var report: [String: Any] = [
             "type": "nudgeNotification", "sentAt": sentAt.timeIntervalSince1970, "onScreen": onScreen,
         ]
@@ -221,6 +262,7 @@ extension NudgeMessage {
         if let offeredAs { report["offeredAs"] = offeredAs }
         if let listedAfter { report["listedAfter"] = listedAfter }
         if let datedAfter { report["datedAfter"] = datedAfter }
+        if let reason { report["reason"] = reason }
         return report
     }
 }

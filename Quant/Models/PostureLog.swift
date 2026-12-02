@@ -16,7 +16,10 @@ nonisolated struct PostureLogEvent: Codable, Equatable {
     /// the state again, a minute after the last line, while nothing changes (2026-10-16), or
     /// "tracking": the debug panel's tracking numbers over 10 seconds it wasn't good (2026-11-17);
     /// "metrics": the judged frames' numbers over 10 seconds; "settings": the build and the lines
-    /// in force; "calibration": the baseline measured from (all 2026-11-19).
+    /// in force; "calibration": the baseline measured from (all 2026-11-19); "test": a reaction
+    /// test holding judging, from "start" to "end" (2026-12-02), when "state" and "metrics" lines
+    /// say "test" too; "walk": the line "Time for a 2-minute walk?" sent to the Watch after a
+    /// rating of Fading or Sleepy, with how it left, or the mode that held it back (2026-12-02).
     var kind: String
     /// "good", "drifting", "bad", "absent", "calibrating"; "none", "pending:<reason>",
     /// "fire:<reason>", "suppressed:<reason>"; a task mode; how a nudge left for the Watch
@@ -115,6 +118,11 @@ nonisolated struct PostureLogEvent: Codable, Equatable {
     var sinceBreakMinutes: Float? = nil
     /// On a "settings" line: the camera in use, a `CameraMode` raw value.
     var camera: String? = nil
+    /// On a "settings" line (2026-12-02): the alertness check's mode (an `AlertnessMode` raw
+    /// value), reaction tests a day, and the test's length in seconds.
+    var alertnessMode: String? = nil
+    var reactionTestsPerDay: Int? = nil
+    var reactionTestSeconds: Int? = nil
     /// On a "camera" line from Front Face, once per session: whether Vision's nose and ARKit's
     /// face sit the same way across the frame ("matches", "mirrored" or "unclear").
     var mirrorCheck: String? = nil
@@ -131,6 +139,32 @@ nonisolated struct PostureLogEvent: Codable, Equatable {
     /// On a "seat" line: the values that raised the question, by reading. Near-misses: each counted
     /// near-miss's peak. On return: the two window medians. Five decimals.
     var evidence: [String: [Float]]? = nil
+    /// On "prompt" and "rating" lines (2026-12-02): the prompt's id (its window's time), whether a
+    /// reaction test came with it, and on a dropped prompt how many seconds late it reached the Watch.
+    var promptID: TimeInterval? = nil
+    var withTest: Bool? = nil
+    var lateBy: TimeInterval? = nil
+    /// On a "reactionTest" line (2026-12-02): each valid response in ms, the mean of 1000 / ms and
+    /// the same over the slowest tenth, signals missed, taps with no signal, the planned length in
+    /// seconds, and whether Dave started it himself (not from a prompt).
+    var responsesMs: [Int]? = nil
+    var meanSpeed: Float? = nil
+    var slowestTenthSpeed: Float? = nil
+    var misses: Int? = nil
+    var falseStarts: Int? = nil
+    var testSeconds: Int? = nil
+    var selfStarted: Bool? = nil
+    /// On a "reactionTest" line (2026-12-02 fix wave): whether Cancel or the app leaving the
+    /// foreground cut it short, as against running its length with too few responses.
+    var aborted: Bool? = nil
+    /// On a sign-led, "held" or "would" prompt line (2026-12-02 fix wave): what the sign stood at
+    /// (slouched share or long blinks a minute over the last 5 minutes; yawns, the count in the
+    /// last 10), the session level it was measured against as the rule used it (half the floor
+    /// when lower) and the ratio line in force; neither for yawns. `sinceBreakMinutes` goes on the
+    /// line too. Five decimals.
+    var signValue: Float? = nil
+    var signLevel: Float? = nil
+    var signRatio: Float? = nil
     /// On a "settings" line (2026-11-19): every line the engines decide by, by name.
     var lines: [String: Float]? = nil
     /// On a "calibration" line (2026-11-19): the baseline's numbers, by name.
@@ -209,6 +243,28 @@ struct PostureLogRecorder {
                 shoulderSink: metrics?.shoulderSink, lateralShift: metrics?.lateralLeanSigned,
                 headYaw: headYaw))
         }
+        return out
+    }
+
+    /// A "test" line (2026-12-02): "start" as a reaction test begins and judging stops, "end" as
+    /// judging resumes, "resumedUncalibrated" when the phone never went back on its stand,
+    /// "declined" when the test was turned down or never started, with `reason` "notNow" or
+    /// "timeout" (2026-12-02 fix wave). The start also writes a "test" state line, so the timeline
+    /// draws the stretch as no posture judged, and the first judged frame after it writes its
+    /// state afresh.
+    mutating func testEvents(_ value: String, promptID: TimeInterval?, reason: String? = nil,
+                             now: Date) -> [PostureLogEvent] {
+        let t = now.timeIntervalSince1970
+        var out: [PostureLogEvent] = []
+        if value == "start" {
+            lastState = Self.testState
+            lastLineAt = t
+            out.append(PostureLogEvent(t: t, kind: "state", value: Self.testState))
+        }
+        var line = PostureLogEvent(t: t, kind: "test", value: value)
+        line.promptID = promptID
+        line.reason = reason
+        out.append(line)
         return out
     }
 
@@ -329,12 +385,14 @@ struct PostureLogRecorder {
     private struct JudgedFrame {
         var t: TimeInterval
         var state: String
-        var metrics: RawMetrics
+        /// Nil for a frame dropped during a reaction test.
+        var metrics: RawMetrics?
         var head: HeadShape?
     }
     private var metricsWindow: [JudgedFrame] = []
     private var metricsBaselineTakenAt: Date?
     private var lastCamera: String?
+    private var lastAlertness: AlertnessSettings?
     /// Where the last face window ended: the next starts there, so lines tile.
     private var lastFaceTo: TimeInterval?
     /// The start of the stretch since the last break, and when the current absence began.
@@ -381,8 +439,38 @@ struct PostureLogRecorder {
                                 face: (_ from: TimeInterval, _ to: TimeInterval) -> FaceSignalSummary? = { _, _ in nil },
                                 baselineTakenAt: Date,
                                 headDropLine: Float, forwardCreepLine: Float, now: Date) -> [PostureLogEvent] {
-        let t = now.timeIntervalSince1970
         notePresence(state, now: now)
+        return addToMetricsWindow(
+            JudgedFrame(t: now.timeIntervalSince1970, state: Self.name(of: state), metrics: metrics, head: head),
+            face: face, baselineTakenAt: baselineTakenAt, headDropLine: headDropLine,
+            forwardCreepLine: forwardCreepLine)
+    }
+
+    /// The state a frame dropped during a reaction test is noted with, and a window holding any
+    /// such frame is named (2026-12-02): "test".
+    static let testState = "test"
+
+    /// `metricsEvents` for a frame dropped while a reaction test holds judging (2026-12-02). Its
+    /// window's line says "test" and leaves the posture numbers out (frozen or hand-held, they'd
+    /// mislead); the face's readings, the baseline's age and the time since a break are kept.
+    /// `present` says whether Dave is there, for the time since a break: the caller counts him
+    /// there while he's taking the test, and goes by whether anyone is in view after it.
+    mutating func testMetricsEvents(present: Bool,
+                                    face: (_ from: TimeInterval, _ to: TimeInterval) -> FaceSignalSummary? = { _, _ in nil },
+                                    baselineTakenAt: Date?, headDropLine: Float, forwardCreepLine: Float,
+                                    now: Date) -> [PostureLogEvent] {
+        notePresence(present ? .good : .absent, now: now)
+        return addToMetricsWindow(
+            JudgedFrame(t: now.timeIntervalSince1970, state: Self.testState, metrics: nil, head: nil),
+            face: face, baselineTakenAt: baselineTakenAt, headDropLine: headDropLine,
+            forwardCreepLine: forwardCreepLine)
+    }
+
+    /// Adds a frame to the window, first writing the window's line if it's `metricsEvery` old.
+    private mutating func addToMetricsWindow(
+        _ frame: JudgedFrame, face: (_ from: TimeInterval, _ to: TimeInterval) -> FaceSignalSummary?,
+        baselineTakenAt: Date?, headDropLine: Float, forwardCreepLine: Float) -> [PostureLogEvent] {
+        let t = frame.t
         var out: [PostureLogEvent] = []
         if let start = metricsWindow.first?.t, t - start >= Self.metricsEvery {
             if var line = Self.metricsLine(metricsWindow, baselineTakenAt: metricsBaselineTakenAt,
@@ -407,7 +495,7 @@ struct PostureLogRecorder {
             lastFaceTo = t
             metricsWindow = []
         }
-        metricsWindow.append(JudgedFrame(t: t, state: Self.name(of: state), metrics: metrics, head: head))
+        metricsWindow.append(frame)
         metricsBaselineTakenAt = baselineTakenAt
         return out
     }
@@ -428,6 +516,17 @@ struct PostureLogRecorder {
         }
 
         let states = window.map(\.state)
+        // Any part of a reaction test (2026-12-02): judging stopped for it, so the line says
+        // "test" and carries no posture numbers, and nothing reading these lines takes it as Dave
+        // judged present. The caller adds the face's readings.
+        if states.contains(testState) {
+            var event = PostureLogEvent(t: last.t, kind: "metrics", value: testState)
+            event.over = over
+            event.frames = window.count
+            event.baselineAge = baselineTakenAt.map { (last.t - $0.timeIntervalSince1970).rounded() }
+            return event
+        }
+
         // Numbers only from the frames Dave was judged in: an away frame carries the last metrics
         // seen, so session 15's 3½ minutes out of the room logged the same numbers each line
         // (2026-11-27).
@@ -453,8 +552,9 @@ struct PostureLogRecorder {
         event.baselineAge = baselineTakenAt.map { (last.t - $0.timeIntervalSince1970).rounded() }
         guard !judged.isEmpty else { return event }
 
-        let drops = judged.map(\.metrics.headDrop)
-        let creeps = judged.map(\.metrics.forwardCreep)
+        let judgedMetrics = judged.compactMap(\.metrics)
+        let drops = judgedMetrics.map(\.headDrop)
+        let creeps = judgedMetrics.map(\.forwardCreep)
         var headDropPast: [String: Float] = [:]
         for line in headDropLines {
             headDropPast[key(line)] = seconds(drops.filter { -$0 >= line }.count)
@@ -466,12 +566,12 @@ struct PostureLogRecorder {
 
         (event.headDropLow, event.headDropMedian, event.headDropHigh) = spread(drops)
         (event.forwardCreepLow, event.forwardCreepMedian, event.forwardCreepHigh) = spread(creeps)
-        let sinks = judged.map(\.metrics.shoulderSink)
-        let leans = judged.map(\.metrics.lateralLean)
+        let sinks = judgedMetrics.map(\.shoulderSink)
+        let leans = judgedMetrics.map(\.lateralLean)
         (_, event.shoulderSinkMedian, event.shoulderSinkHigh) = spread(sinks)
         (_, event.sideLeanMedian, event.sideLeanHigh) = spread(leans)
-        event.twistHigh = fine(judged.map(\.metrics.twist).max() ?? 0)
-        event.roundingHigh = fine(judged.map(\.metrics.shoulderRounding).max() ?? 0)
+        event.twistHigh = fine(judgedMetrics.map(\.twist).max() ?? 0)
+        event.roundingHigh = fine(judgedMetrics.map(\.shoulderRounding).max() ?? 0)
         let pitches = judged.compactMap(\.head?.pitch)
         if !pitches.isEmpty {
             (event.headPitchLow, event.headPitchMedian, event.headPitchHigh) = spread(pitches)
@@ -480,7 +580,7 @@ struct PostureLogRecorder {
         if !sizes.isEmpty {
             (event.headSizeLow, event.headSizeMedian, event.headSizeHigh) = spread(sizes)
         }
-        event.movementMedian = spread(judged.map(\.metrics.movementLevel)).median
+        event.movementMedian = spread(judgedMetrics.map(\.movementLevel)).median
         event.headDropPast = headDropPast
         event.forwardCreepPast = forwardCreepPast
         return event
@@ -497,17 +597,31 @@ struct PostureLogRecorder {
     /// A "settings" line with the build and every line in force (2026-11-19): at the first frame,
     /// when one changes, and at the start of each day. The log said neither, so which line a
     /// session ran on had to be worked out from where its crossings sat.
+    /// The alertness check's settings go on the line too (2026-12-02), and a change to them
+    /// writes it again.
     mutating func settingsEvents(_ lines: [String: Float], build: String, camera: String? = nil,
-                                 now: Date) -> [PostureLogEvent] {
+                                 alertness: AlertnessSettings? = nil, now: Date) -> [PostureLogEvent] {
         let day = PostureLogStore.dayKey(for: now, calendar: calendar)
-        guard lines != lastSettings || day != settingsDay || camera != lastCamera else { return [] }
+        guard lines != lastSettings || day != settingsDay || camera != lastCamera
+                || alertness != lastAlertness else { return [] }
         lastSettings = lines
         settingsDay = day
         lastCamera = camera
+        lastAlertness = alertness
         var event = PostureLogEvent(t: now.timeIntervalSince1970, kind: "settings", value: build)
         event.lines = lines
         event.camera = camera
+        event.alertnessMode = alertness?.mode.rawValue
+        event.reactionTestsPerDay = alertness?.testsPerDay
+        event.reactionTestSeconds = alertness?.testSeconds
         return [event]
+    }
+
+    /// The alertness check's settings, as the "settings" line carries them.
+    struct AlertnessSettings: Equatable {
+        let mode: AlertnessMode
+        let testsPerDay: Int
+        let testSeconds: Int
     }
 
     /// Every line the posture and nudge engines decide by, by name. Forward lean's is before
@@ -569,28 +683,36 @@ struct PostureLogRecorder {
 
     /// When a nudge reached the Watch, as the Watch reported it (2026-10-10): session 3's nudges
     /// arrived late, and nothing said how late.
+    /// The walk line's arrival says "walk" in `reason` (2026-12-02 fix wave), as do its banner and
+    /// notification lines; a posture nudge's have none.
     static func arrivalEvent(_ arrival: NudgeArrival) -> PostureLogEvent {
-        PostureLogEvent(t: arrival.arrivedAt.timeIntervalSince1970, kind: "watch", value: "arrived",
-                        delay: arrival.arrivedAt.timeIntervalSince(arrival.sentAt), via: arrival.via,
-                        wristSession: arrival.wristSession, appState: arrival.appState)
+        var event = PostureLogEvent(t: arrival.arrivedAt.timeIntervalSince1970, kind: "watch", value: "arrived",
+                                    delay: arrival.arrivedAt.timeIntervalSince(arrival.sentAt), via: arrival.via,
+                                    wristSession: arrival.wristSession, appState: arrival.appState)
+        event.reason = arrival.reason
+        return event
     }
 
     /// What became of a nudge's notification on the Watch (2026-11-09), at the nudge's sending
     /// time, beside its "sent" or "queued" line.
     static func bannerEvent(_ banner: NudgeBanner) -> PostureLogEvent {
-        PostureLogEvent(t: banner.sentAt.timeIntervalSince1970, kind: "watch", value: "banner",
-                        posted: banner.posted, error: banner.error,
-                        authorization: banner.authorization, alert: banner.alert,
-                        notificationCenter: banner.notificationCenter)
+        var event = PostureLogEvent(t: banner.sentAt.timeIntervalSince1970, kind: "watch", value: "banner",
+                                    posted: banner.posted, error: banner.error,
+                                    authorization: banner.authorization, alert: banner.alert,
+                                    notificationCenter: banner.notificationCenter)
+        event.reason = banner.reason
+        return event
     }
 
     /// What watchOS did with a nudge's notification (2026-11-09), at the nudge's sending time,
     /// beside its "banner" line.
     static func notificationEvent(_ times: NudgeNotificationTimes) -> PostureLogEvent {
-        PostureLogEvent(t: times.sentAt.timeIntervalSince1970, kind: "watch", value: "notification",
-                        onScreen: times.onScreen, offeredAfter: times.offeredAfter,
-                        offeredAs: times.offeredAs, listedAfter: times.listedAfter,
-                        datedAfter: times.datedAfter)
+        var event = PostureLogEvent(t: times.sentAt.timeIntervalSince1970, kind: "watch", value: "notification",
+                                    onScreen: times.onScreen, offeredAfter: times.offeredAfter,
+                                    offeredAs: times.offeredAs, listedAfter: times.listedAfter,
+                                    datedAfter: times.datedAfter)
+        event.reason = times.reason
+        return event
     }
 
     /// Which way round the camera's frames came (2026-11-11): once at the first frame, and again
@@ -830,6 +952,76 @@ extension PostureLogEvent {
             event.trigger = "onReturn"
             event.reason = reasons.map(\.rawValue).sorted().joined(separator: ",")
         }
+        return event
+    }
+
+    /// An alertness prompt (2026-12-02): "random" or the sign that led to it, "would" in `reason`
+    /// for a would-prompt, "held" for a sign held back by the budget or the gap (2026-12-02 fix
+    /// wave), and else the mode's name; `via` says how the Watch was told. A sign's evidence goes
+    /// on the line too.
+    static func promptEvent(_ prompt: AlertnessPrompt, mode: AlertnessMode,
+                            delivery: SeatQuestionDelivery?) -> PostureLogEvent {
+        var event = PostureLogEvent(t: prompt.id, kind: "prompt", value: prompt.sign?.rawValue ?? "random")
+        event.reason = prompt.held ? "held" : prompt.would ? "would" : mode.rawValue
+        event.via = delivery?.rawValue
+        event.promptID = prompt.id
+        event.withTest = prompt.withTest
+        if let evidence = prompt.evidence {
+            let fiveDecimals = { (v: Float) in (v * 100_000).rounded() / 100_000 }
+            event.signValue = fiveDecimals(evidence.value)
+            event.signLevel = evidence.level.map(fiveDecimals)
+            event.signRatio = evidence.ratio
+            event.sinceBreakMinutes = evidence.sinceBreakMinutes
+        }
+        return event
+    }
+
+    /// How an alertness prompt ended: "unanswered", "dropped" (late, with how late) or "answered".
+    static func promptClosedEvent(id: TimeInterval, why: String, lateBy: TimeInterval? = nil,
+                                  at t: TimeInterval) -> PostureLogEvent {
+        var event = PostureLogEvent(t: t, kind: "prompt", value: "closed")
+        event.reason = why
+        event.promptID = id
+        event.lateBy = lateBy
+        return event
+    }
+
+    /// Dave's rating, dated at his tap; "late" when it answered a prompt that had already closed.
+    static func ratingEvent(_ report: WatchConnectivityService.AlertnessRatingReport,
+                            late: Bool) -> PostureLogEvent {
+        var event = PostureLogEvent(t: report.at.timeIntervalSince1970, kind: "rating",
+                                    value: report.rating.rawValue)
+        event.promptID = report.id
+        if late { event.reason = "late" }
+        return event
+    }
+
+    /// The walk line sent after a rating of Fading or Sleepy, and how it left for the Watch.
+    static func walkEvent(_ delivery: NudgeDelivery, now: Date) -> PostureLogEvent {
+        PostureLogEvent(t: now.timeIntervalSince1970, kind: "walk", value: delivery.rawValue)
+    }
+
+    /// The walk line not sent, as the mode (Off or Log only, the value) sends nothing.
+    static func walkHeldEvent(mode: AlertnessMode, now: Date) -> PostureLogEvent {
+        var event = PostureLogEvent(t: now.timeIntervalSince1970, kind: "walk", value: mode.rawValue)
+        event.reason = "held"
+        return event
+    }
+
+    /// A finished reaction test, dated at its start; "incomplete" when too few responses or cut short.
+    static func reactionTestEvent(_ summary: ReactionTestSummary, promptID: TimeInterval?,
+                                  selfStarted: Bool) -> PostureLogEvent {
+        var event = PostureLogEvent(t: summary.startedAt, kind: "reactionTest",
+                                    value: summary.complete ? "complete" : "incomplete")
+        event.promptID = promptID
+        event.responsesMs = summary.responsesMs
+        event.meanSpeed = summary.meanSpeed
+        event.slowestTenthSpeed = summary.slowestTenthSpeed
+        event.misses = summary.misses
+        event.falseStarts = summary.falseStarts
+        event.testSeconds = summary.seconds
+        event.selfStarted = selfStarted
+        event.aborted = summary.aborted
         return event
     }
 

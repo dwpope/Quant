@@ -74,6 +74,19 @@ final class WatchConnectivityService: NSObject {
     /// A moment Dave marked on the Watch during a session (2026-11-27), at the time he tapped.
     let markReceived = PassthroughSubject<SessionMarkReport, Never>()
 
+    /// One rating from the Watch: `id` is the prompt it answers, nil when Dave started it; `at` is
+    /// his tap.
+    struct AlertnessRatingReport: Equatable, Sendable {
+        let rating: AlertnessRating
+        let id: TimeInterval?
+        let at: Date
+    }
+
+    /// A rating from the Watch (2026-12-02), answering a prompt or started by Dave, dated at his tap.
+    let alertnessRatingReceived = PassthroughSubject<AlertnessRatingReport, Never>()
+    /// The Watch dropped a prompt that reached it too late to show.
+    let alertnessPromptDropped = PassthroughSubject<(id: TimeInterval, lateBy: TimeInterval), Never>()
+
     /// Called with the Watch's answer to the seat-change question and the id of the question it
     /// answers (2026-11-23). The phone decides whether it's still the open one.
     var onSeatAnswer: ((SeatChangeOutcome, TimeInterval) -> Void)?
@@ -146,7 +159,26 @@ final class WatchConnectivityService: NSObject {
         }
         let message = Self.nudgeMessage(hapticType: hapticType, body: body, reason: reason,
                                         repeat: repeatCount, sentAt: Date())
+        deliverNudge(message, by: route, session: session, onQueuedAfterFailedSend: onQueuedAfterFailedSend)
+        return route
+    }
 
+    /// The walk line after a rating of Fading or Sleepy (2026-12-02 fix wave), sent as a nudge is
+    /// but with its own reason, so the Watch shows it as a break and not as posture.
+    func sendWalkLine(body: String) -> NudgeDelivery {
+        let supported = WCSession.isSupported()
+        let session: WCSession? = supported ? WCSession.default : nil
+        let route = Self.nudgeRoute(isSupported: supported, isPaired: session?.isPaired ?? false,
+                                    isReachable: session?.isReachable ?? false)
+        guard let session, route != .noWatch else { return .noWatch }
+        deliverNudge(Self.walkMessage(body: body, sentAt: Date()), by: route, session: session,
+                     onQueuedAfterFailedSend: nil)
+        return route
+    }
+
+    /// Straight to the open Watch app, falling back to the queue if that fails, or queued.
+    private func deliverNudge(_ message: [String: Any], by route: NudgeDelivery, session: WCSession,
+                              onQueuedAfterFailedSend: (@MainActor () -> Void)?) {
         if route == .sent {
             session.sendMessage(message, replyHandler: nil) { [weak self] error in
                 // The app closed between the check and the send: queue it, so the Watch app is
@@ -164,7 +196,6 @@ final class WatchConnectivityService: NSObject {
         }
         lastSentTime = Date()
         totalSent += 1
-        return route
     }
 
     /// How a nudge leaves for the Watch: straight to its app when open, queued when closed (the
@@ -246,24 +277,67 @@ final class WatchConnectivityService: NSObject {
     /// the posture log.
     @discardableResult
     func sendSeatQuestion(open: Bool, id: TimeInterval) -> SeatQuestionDelivery {
+        sendOrQueue(Self.seatQuestionMessage(open: open, id: id), what: "Seat question")
+    }
+
+    /// Straight to the open Watch app, else queued with `transferUserInfo` (also when the straight
+    /// send fails). Returns how it left, for the posture log. Shared by the seat question and the
+    /// alertness prompt.
+    private func sendOrQueue(_ message: [String: Any], what: String) -> SeatQuestionDelivery {
         let supported = WCSession.isSupported()
         let session: WCSession? = supported ? WCSession.default : nil
         let route = Self.seatQuestionRoute(isSupported: supported, isPaired: session?.isPaired ?? false,
                                            isReachable: session?.isReachable ?? false)
         guard let session, route != .notPaired else { return .notPaired }
-        let message = Self.seatQuestionMessage(open: open, id: id)
         if route == .message {
             session.sendMessage(message, replyHandler: nil) { [weak self] error in
                 // The Watch app closed between the check and the send: queue it instead.
                 session.transferUserInfo(message)
                 Task { @MainActor in
-                    self?.logger.error("Seat question send failed, queued: \(error.localizedDescription)")
+                    self?.logger.error("\(what) send failed, queued: \(error.localizedDescription)")
                 }
             }
         } else {
             session.transferUserInfo(message)
         }
         return route
+    }
+
+    /// Asks "How alert are you?" on the Watch, or closes the prompt (2026-12-02). `id` is the
+    /// prompt's window time; `sentAt` lets the Watch drop one that arrives more than 120 s late.
+    /// The Watch's `AlertnessRemote.prompt(from:)` reads it.
+    static func alertnessPromptMessage(open: Bool, id: TimeInterval, withTest: Bool,
+                                       sentAt: Date) -> [String: Any] {
+        ["type": "alertnessPrompt", "open": open, "id": id, "withTest": withTest,
+         "sentAt": sentAt.timeIntervalSince1970]
+    }
+
+    /// Send the prompt's state, routed as the seat question is. Returns how it left, for the
+    /// posture log.
+    @discardableResult
+    func sendAlertnessPrompt(open: Bool, id: TimeInterval, withTest: Bool, sentAt: Date) -> SeatQuestionDelivery {
+        sendOrQueue(Self.alertnessPromptMessage(open: open, id: id, withTest: withTest, sentAt: sentAt),
+                    what: "Alertness prompt")
+    }
+
+    /// A rating the Watch sent, or nil when the message isn't a well-formed one. `id` is absent
+    /// when Dave started it himself. The Watch's `AlertnessRemote.ratingMessage` writes it.
+    nonisolated static func alertnessRating(from message: [String: Any]) -> AlertnessRatingReport? {
+        guard message["type"] as? String == "alertnessRating",
+              let name = message["rating"] as? String, let rating = AlertnessRating(rawValue: name),
+              let at = (message["at"] as? NSNumber)?.doubleValue
+        else { return nil }
+        return AlertnessRatingReport(rating: rating, id: (message["id"] as? NSNumber)?.doubleValue,
+                                     at: Date(timeIntervalSince1970: at))
+    }
+
+    /// The Watch's word that a prompt came too late to show, and by how many seconds.
+    nonisolated static func alertnessDropped(from message: [String: Any]) -> (id: TimeInterval, lateBy: TimeInterval)? {
+        guard message["type"] as? String == "alertnessDropped",
+              let id = (message["id"] as? NSNumber)?.doubleValue,
+              let lateBy = (message["lateBy"] as? NSNumber)?.doubleValue
+        else { return nil }
+        return (id, lateBy)
     }
 
     /// The Watch's answer to the question, with the question's id, or nil when the message isn't a
@@ -278,9 +352,10 @@ final class WatchConnectivityService: NSObject {
         return (answer, id)
     }
 
-    /// The marks the Watch offers (2026-11-27); its `SessionMark` writes them.
+    /// The marks the Watch offers (2026-11-27); its `SessionMark` writes them. "lunch" (2026-12-02)
+    /// comes from its alertness screen, not `SessionMark`.
     nonisolated static let sessionMarks: Set<String> = ["lookingDown", "craning", "movedSeat", "yawning", "sluggish",
-                                            "sittingWell"]
+                                            "sittingWell", "lunch"]
 
     /// A mark from the Watch, dated when Dave tapped it, or nil when the message isn't a
     /// well-formed mark. A queued mark can arrive minutes late; its time is the tap's.
@@ -308,6 +383,17 @@ final class WatchConnectivityService: NSObject {
         return message
     }
 
+    /// The walk line's reason (2026-12-02 fix wave): the Watch titles it "Break", plays no posture
+    /// taps and says so in its reports, so the log can tell it from a posture nudge.
+    static let walkReason = "walk"
+
+    /// The walk line, as a nudge message with its own reason and no repeat.
+    static func walkMessage(body: String, sentAt: Date) -> [String: Any] {
+        var message = nudgeMessage(hapticType: "notification", body: body, sentAt: sentAt)
+        message["reason"] = walkReason
+        return message
+    }
+
     /// The Watch's report of when a nudge arrived (its `NudgeMessage.arrivalReport`), or nil.
     nonisolated static func nudgeArrival(from message: [String: Any]) -> NudgeArrival? {
         guard message["type"] as? String == "nudgeArrived",
@@ -318,7 +404,8 @@ final class WatchConnectivityService: NSObject {
         return NudgeArrival(sentAt: Date(timeIntervalSince1970: sentAt),
                             arrivedAt: Date(timeIntervalSince1970: arrivedAt), via: via,
                             wristSession: message["wristSession"] as? Bool ?? false,
-                            appState: message["appState"] as? String)
+                            appState: message["appState"] as? String,
+                            reason: message["reason"] as? String)
     }
 
     /// The Watch's report of what became of a nudge's notification (its
@@ -332,7 +419,8 @@ final class WatchConnectivityService: NSObject {
                            error: message["error"] as? String,
                            authorization: message["authorization"] as? String,
                            alert: message["alert"] as? String,
-                           notificationCenter: message["notificationCenter"] as? String)
+                           notificationCenter: message["notificationCenter"] as? String,
+                           reason: message["reason"] as? String)
     }
 
     /// The Watch's report of what watchOS did with a nudge's notification (its
@@ -347,7 +435,8 @@ final class WatchConnectivityService: NSObject {
             offeredAfter: (message["offeredAfter"] as? NSNumber)?.doubleValue,
             offeredAs: message["offeredAs"] as? String,
             listedAfter: (message["listedAfter"] as? NSNumber)?.doubleValue,
-            datedAfter: (message["datedAfter"] as? NSNumber)?.doubleValue)
+            datedAfter: (message["datedAfter"] as? NSNumber)?.doubleValue,
+            reason: message["reason"] as? String)
     }
 
     /// Send the Jev remote's status to the Watch.
@@ -473,12 +562,17 @@ extension WatchConnectivityService: WCSessionDelegate {
         let banner = Self.nudgeBanner(from: userInfo)
         let times = Self.nudgeNotificationTimes(from: userInfo)
         let mark = Self.sessionMark(from: userInfo)
-        guard arrival != nil || banner != nil || times != nil || mark != nil else { return }
+        let rating = Self.alertnessRating(from: userInfo)
+        let dropped = Self.alertnessDropped(from: userInfo)
+        guard arrival != nil || banner != nil || times != nil || mark != nil
+                || rating != nil || dropped != nil else { return }
         Task { @MainActor in
             if let arrival { nudgeArrived.send(arrival) }
             if let banner { nudgeBannerReported.send(banner) }
             if let times { nudgeNotificationReported.send(times) }
             if let mark { markReceived.send(mark) }
+            if let rating { alertnessRatingReceived.send(rating) }
+            if let dropped { alertnessPromptDropped.send(dropped) }
         }
     }
 
@@ -489,6 +583,8 @@ extension WatchConnectivityService: WCSessionDelegate {
         if let banner = Self.nudgeBanner(from: userInfo) { nudgeBannerReported.send(banner) }
         if let times = Self.nudgeNotificationTimes(from: userInfo) { nudgeNotificationReported.send(times) }
         if let mark = Self.sessionMark(from: userInfo) { markReceived.send(mark) }
+        if let rating = Self.alertnessRating(from: userInfo) { alertnessRatingReceived.send(rating) }
+        if let dropped = Self.alertnessDropped(from: userInfo) { alertnessPromptDropped.send(dropped) }
     }
 
     // MARK: - Message Handling
@@ -522,6 +618,10 @@ extension WatchConnectivityService: WCSessionDelegate {
             if let reply = Self.seatAnswer(from: message) { onSeatAnswer?(reply.answer, reply.id) }
         case "mark":
             if let mark = Self.sessionMark(from: message) { markReceived.send(mark) }
+        case "alertnessRating":
+            if let rating = Self.alertnessRating(from: message) { alertnessRatingReceived.send(rating) }
+        case "alertnessDropped":
+            if let dropped = Self.alertnessDropped(from: message) { alertnessPromptDropped.send(dropped) }
         default:
             if let command = JevRemote.Command(message: message) {
                 jevRemoteCommand.send(command)
@@ -562,6 +662,8 @@ struct NudgeArrival: Equatable {
     /// "active" (in front), "inactive" or "background" when it arrived (2026-11-09); nil from
     /// an older Watch build.
     var appState: String? = nil
+    /// "walk" for the walk line (2026-12-02 fix wave); nil for a posture nudge.
+    var reason: String? = nil
 }
 
 /// What became of a nudge's notification on the Watch (2026-11-09): whether it was posted, and
@@ -576,6 +678,8 @@ struct NudgeBanner: Equatable {
     let alert: String?
     /// Whether it's kept in Notification Center, the same values.
     let notificationCenter: String?
+    /// "walk" for the walk line (2026-12-02 fix wave); nil for a posture nudge.
+    var reason: String? = nil
 }
 
 /// What watchOS did with a nudge's notification (2026-11-09), watched on the Watch for half a
@@ -590,6 +694,8 @@ struct NudgeNotificationTimes: Equatable {
     let offeredAs: String?
     let listedAfter: TimeInterval?
     let datedAfter: TimeInterval?
+    /// "walk" for the walk line (2026-12-02 fix wave); nil for a posture nudge.
+    var reason: String? = nil
 }
 
 /// How the seat question left for the Watch; the raw value goes in the posture log's `via`.

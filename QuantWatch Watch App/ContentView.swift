@@ -17,6 +17,7 @@ struct ContentView: View {
             // rest is one swipe down, as it was.
             TabView {
                 MarkGridView(sessionDelegate: sessionDelegate)
+                AlertnessTilesView(sessionDelegate: sessionDelegate)
                 statusPage
             }
             .tabViewStyle(.verticalPage)

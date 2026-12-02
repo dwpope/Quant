@@ -131,7 +131,7 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
         // Before launch finishes, so a nudge arriving with the app open shows as a banner.
         UNUserNotificationCenter.current().delegate = self
         // The seat question's buttons. This replaces the whole set; the nudge has no category.
-        UNUserNotificationCenter.current().setNotificationCategories([SeatChangeRemote.category])
+        UNUserNotificationCenter.current().setNotificationCategories([SeatChangeRemote.category, AlertnessRemote.category])
         guard WCSession.isSupported() else {
             logger.info("WCSession not supported on this device")
             return
@@ -281,25 +281,136 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
         }
     }
 
+    /// Prompts the phone closed or this Watch dropped as too late. Main thread only.
+    private var closedAlertnessPrompts = AlertnessRemote.ClosedPrompts()
+
+    /// The prompt the Watch is showing, until it's rated, closed or dropped (2026-12-02 fix wave),
+    /// so a rating from the tiles answers it. Main thread only.
+    @Published private(set) var openAlertnessPrompt: AlertnessRemote.OpenPrompt?
+
+    /// The phone asked "How alert are you?" (2026-12-02), or closed the question. Opened: a buzz
+    /// and a notification with the four ratings. An open that arrives more than two minutes after
+    /// it was sent posts nothing and tells the phone. Closed: the notification goes.
+    func receiveAlertnessPrompt(open: Bool, id: TimeInterval, withTest: Bool, sentAt: TimeInterval,
+                                now: Date = Date()) {
+        let center = UNUserNotificationCenter.current()
+        let identifier = AlertnessRemote.notificationIdentifier
+        let action = AlertnessRemote.action(open: open, id: id, sentAt: sentAt,
+                                            now: now.timeIntervalSince1970, closed: &closedAlertnessPrompts)
+        openAlertnessPrompt = AlertnessRemote.openPrompt(after: action, id: id, withTest: withTest, sentAt: sentAt,
+                                                         current: openAlertnessPrompt)
+        switch action {
+        case .remove:
+            center.removePendingNotificationRequests(withIdentifiers: [identifier])
+            center.removeDeliveredNotifications(withIdentifiers: [identifier])
+            return
+        case .ignore:
+            return
+        case .drop(let lateBy):
+            sendToPhoneOrQueue(AlertnessRemote.droppedMessage(id: id, lateBy: lateBy), what: "alertness dropped")
+            return
+        case .post:
+            break
+        }
+        NudgeHaptics.play([.notification], from: now)
+        center.add(UNNotificationRequest(identifier: identifier,
+                                         content: NudgeMessage.alertnessPromptContent(id: id, withTest: withTest),
+                                         trigger: nil)) { error in
+            if let error {
+                self.logger.error("Failed to post the alertness prompt: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// A rating from a notification button: to the phone (queued when it can't hear), then the
+    /// notification says what happens next. Called on whichever thread the notification centre
+    /// uses; the open prompt is ended on the main thread.
+    func answerAlertnessPrompt(_ rating: WatchRating, id: TimeInterval, withTest: Bool, at: Date = Date()) {
+        sendToPhoneOrQueue(AlertnessRemote.ratingMessage(rating, id: id, at: at), what: "alertness rating")
+        showAnswered(id: id, withTest: withTest)
+        DispatchQueue.main.async {
+            if self.openAlertnessPrompt?.id == id { self.openAlertnessPrompt = nil }
+        }
+    }
+
+    /// A rating from the tiles (2026-12-02 fix wave). With a prompt open it answers it, as the
+    /// notification's buttons would, and returns what the tile page says: "Test ready on your
+    /// phone" or "Logged". With none it's self-started, and returns nil. Main thread.
+    func rateFromTiles(_ rating: WatchRating, at: Date = Date()) -> String? {
+        WKInterfaceDevice.current().play(.click)
+        let tile = AlertnessRemote.tileRating(rating, open: openAlertnessPrompt, at: at)
+        sendToPhoneOrQueue(tile.message, what: "alertness rating")
+        if let open = tile.answers {
+            openAlertnessPrompt = nil
+            showAnswered(id: open.id, withTest: open.withTest)
+        }
+        return tile.says
+    }
+
+    /// The prompt's notification, once rated: no buttons, and what happens next.
+    private func showAnswered(id: TimeInterval, withTest: Bool) {
+        UNUserNotificationCenter.current().add(UNNotificationRequest(
+            identifier: AlertnessRemote.notificationIdentifier,
+            content: NudgeMessage.alertnessAnsweredContent(id: id, withTest: withTest), trigger: nil))
+    }
+
+    /// Lunch, as a mark dated at the tap.
+    func sendLunch(at: Date = Date()) {
+        WKInterfaceDevice.current().play(.click)
+        sendToPhoneOrQueue(AlertnessRemote.lunchMessage(at: at), what: "lunch")
+    }
+
+    /// Messages sent before the session was activated, sent once it is (2026-12-02 fix wave). A
+    /// notification button can wake the app before its session is up.
+    private let heldLock = NSLock()
+    private var heldForActivation: [(message: [String: Any], what: String)] = []
+
+    /// Straight to the phone with the app in front and the phone listening, else queued, which
+    /// arrives later but keeps the message's own times; a straight send that fails is queued
+    /// instead (`AlertnessRemote.delivery`). Never both: a second copy of a rating would be logged
+    /// as a late one. Before activation it's held, and sent when the session is activated. Any
+    /// thread.
+    private func sendToPhoneOrQueue(_ message: [String: Any], what: String) {
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        switch AlertnessRemote.delivery(activated: session.activationState == .activated,
+                                        reachable: session.isReachable, appState: appState) {
+        case .hold:
+            heldLock.withLock { heldForActivation.append((message, what)) }
+            logger.info("WCSession not activated yet — \(what) held until it is")
+            // Activated in between: it won't come again to send this.
+            if session.activationState == .activated { sendHeldMessages() }
+        case .message:
+            session.sendMessage(message, replyHandler: nil) { [weak self] error in
+                self?.logger.error("\(what) not sent, queued: \(error.localizedDescription)")
+                session.transferUserInfo(message)
+            }
+        case .queue:
+            session.transferUserInfo(message)
+        }
+    }
+
+    private func sendHeldMessages() {
+        let held = heldLock.withLock { () -> [(message: [String: Any], what: String)] in
+            defer { heldForActivation = [] }
+            return heldForActivation
+        }
+        held.forEach { sendToPhoneOrQueue($0.message, what: $0.what) }
+    }
+
+    /// Calls `done` once nothing is held for activation, or after 5 s: a notification button's
+    /// handler waits so its background wake isn't ended before the rating is handed over.
+    private func whenNothingHeld(tries: Int = 50, _ done: @escaping () -> Void) {
+        let pending = heldLock.withLock { !heldForActivation.isEmpty }
+        guard pending, tries > 0 else { done(); return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { self.whenNothingHeld(tries: tries - 1, done) }
+    }
+
     /// Mark a moment of the session (2026-11-27): straight to the phone when it can take a
     /// message, else queued, which arrives later but keeps the tap's time. A click says it went.
     func sendMark(_ mark: SessionMark, at: Date = Date()) {
         WKInterfaceDevice.current().play(.click)
-        let message = SessionMark.message(mark, at: at)
-        guard WCSession.isSupported() else { return }
-        let session = WCSession.default
-        guard session.activationState == .activated else {
-            logger.warning("WCSession not activated — cannot send mark")
-            return
-        }
-        if session.isReachable {
-            session.sendMessage(message, replyHandler: nil) { [weak self] error in
-                self?.logger.error("Mark not sent, queued: \(error.localizedDescription)")
-                session.transferUserInfo(message)
-            }
-        } else {
-            session.transferUserInfo(message)
-        }
+        sendToPhoneOrQueue(SessionMark.message(mark, at: at), what: "mark")
     }
 
     /// Answer the question on the phone.
@@ -388,19 +499,23 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
             return
         }
         let haptic = parseHapticType(from: message)
-        let pattern = NudgeHaptics.pattern(reason: NudgeMessage.reason(from: message),
-                                           repeat: NudgeMessage.repeatCount(from: message))
+        let reason = NudgeMessage.reason(from: message)
+        let pattern = NudgeHaptics.pattern(reason: reason, repeat: NudgeMessage.repeatCount(from: message))
         let body = NudgeMessage.body(from: message)
         let onScreen = NudgeMessage.showsOnScreen(appState: appStateOnArrival)
-        scheduleNudgeNotification(body: body, sentAt: sentAt, onScreen: onScreen)
+        // The walk line (2026-12-02 fix wave): titled "Break", and its reports say "walk".
+        let walk = reason == NudgeMessage.walkReason
+        let reportReason = NudgeMessage.reportReason(from: message)
+        scheduleNudgeNotification(body: body, title: NudgeMessage.title(forReason: reason), sentAt: sentAt,
+                                  onScreen: onScreen, reportReason: reportReason)
         if let sentAt {
             reportArrival(NudgeMessage.arrivalReport(
                 sentAt: sentAt, arrivedAt: arrivedAt, via: via,
-                wristSession: WristNudgeSession.shared.isOn, appState: appStateOnArrival),
+                wristSession: WristNudgeSession.shared.isOn, appState: appStateOnArrival, reason: reportReason),
                           queued: via == "queued")
         }
         DispatchQueue.main.async {
-            self.showNudge(haptic, pattern: pattern, body: body, arrivedAt: arrivedAt, onScreen: onScreen)
+            self.showNudge(haptic, pattern: pattern, body: body, arrivedAt: arrivedAt, onScreen: onScreen, walk: walk)
         }
     }
 
@@ -427,14 +542,20 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
     /// The nudge's own taps when the phone said why (`NudgeHaptics`), else the single tap. Timed
     /// from when it arrived (2026-10-16 audit): the main queue can get to it much later, after
     /// the app was suspended, and the taps then don't play. `onScreen` when the app was in front
-    /// as it arrived: then it's shown on the app's screen too (2026-11-09).
+    /// as it arrived: then it's shown on the app's screen too (2026-11-09). The walk line (`walk`,
+    /// 2026-12-02 fix wave) shows as a break, and isn't the screen's last nudge.
     func showNudge(_ hapticType: WKHapticType = .notification, pattern: [WKHapticType]? = nil,
-                   body: String, arrivedAt: Date = Date(), onScreen: Bool = false) {
+                   body: String, arrivedAt: Date = Date(), onScreen: Bool = false, walk: Bool = false) {
         NudgeHaptics.play(pattern ?? [hapticType], from: arrivedAt)
-        lastNudgeTime = arrivedAt
-        lastNudgeBody = body
+        if !walk {
+            lastNudgeTime = arrivedAt
+            lastNudgeBody = body
+        }
         // Minimised, an older one is cleared, so opening the app doesn't show it as if new.
-        nudgeOnScreen = onScreen ? NudgeOnScreen(body: body, arrivedAt: arrivedAt) : nil
+        nudgeOnScreen = onScreen
+            ? NudgeOnScreen(body: body, arrivedAt: arrivedAt,
+                            title: walk ? NudgeMessage.breakTitle : NudgeMessage.notificationTitle)
+            : nil
         logger.info("⌚ Haptic nudge delivered")
     }
 
@@ -442,10 +563,11 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
     /// notifications are set (2026-11-09), for the posture log. Held in `notificationsBeingAdded`
     /// until the report is handed over, so a background wake doesn't end first. Then watches what
     /// watchOS does with it (`watchDelivery`).
-    private func scheduleNudgeNotification(body: String, sentAt: Date?, onScreen: Bool) {
+    private func scheduleNudgeNotification(body: String, title: String, sentAt: Date?, onScreen: Bool,
+                                           reportReason: String?) {
         let request = UNNotificationRequest(
             identifier: NudgeMessage.notificationIdentifier(),
-            content: NudgeMessage.notificationContent(body: body, onScreen: onScreen),
+            content: NudgeMessage.notificationContent(body: body, onScreen: onScreen, title: title),
             trigger: nil  // Deliver immediately
         )
 
@@ -462,13 +584,13 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
             }
             if error == nil {
                 self.watchDelivery(identifier: request.identifier, postedAt: postedAt, sentAt: sentAt,
-                                   onScreen: onScreen)
+                                   onScreen: onScreen, reportReason: reportReason)
             }
             center.getNotificationSettings { settings in
                 self.reportQueued(NudgeMessage.bannerReport(
                     sentAt: sentAt, posted: error == nil, error: error?.localizedDescription,
                     authorization: settings.authorizationStatus, alert: settings.alertSetting,
-                    notificationCenter: settings.notificationCenterSetting))
+                    notificationCenter: settings.notificationCenterSetting, reason: reportReason))
                 self.notificationsBeingAdded.leave()
             }
         }
@@ -499,7 +621,8 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
     /// this notification first appeared there and when watchOS first offered it to the app.
     /// Gives up, reporting nothing, if a look comes late: the app was paused, as when a
     /// background wake ends, and its times would be wrong.
-    private func watchDelivery(identifier: String, postedAt: Date, sentAt: Date, onScreen: Bool) {
+    private func watchDelivery(identifier: String, postedAt: Date, sentAt: Date, onScreen: Bool,
+                               reportReason: String?) {
         let due = Date().addingTimeInterval(NudgeMessage.deliveryWatchInterval)
         DispatchQueue.global().asyncAfter(deadline: .now() + NudgeMessage.deliveryWatchInterval) {
             UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
@@ -510,7 +633,7 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
                                                       late: now.timeIntervalSince(due)) {
                 case .lookAgain:
                     self.watchDelivery(identifier: identifier, postedAt: postedAt, sentAt: sentAt,
-                                       onScreen: onScreen)
+                                       onScreen: onScreen, reportReason: reportReason)
                 case .giveUp:
                     _ = self.takeOffered(identifier)
                 case .report:
@@ -519,7 +642,7 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
                         sentAt: sentAt, onScreen: onScreen,
                         offeredAfter: offered?.at.timeIntervalSince(postedAt), offeredAs: offered?.as,
                         listedAfter: listed.map { _ in now.timeIntervalSince(postedAt) },
-                        datedAfter: listed?.date.timeIntervalSince(postedAt)))
+                        datedAfter: listed?.date.timeIntervalSince(postedAt), reason: reportReason))
                 }
             }
         }
@@ -606,6 +729,7 @@ extension WatchSessionDelegate: WCSessionDelegate {
             self.isConnected = activationState == .activated
             self.isPhoneReachable = session.isReachable
         }
+        if activationState == .activated { sendHeldMessages() }
         if let error {
             logger.error("WCSession activation failed: \(error.localizedDescription)")
         } else {
@@ -649,6 +773,12 @@ extension WatchSessionDelegate: WCSessionDelegate {
             DispatchQueue.main.async {
                 self.receiveSeatQuestion(open: question.open, id: question.id)
             }
+        case "alertnessPrompt":
+            guard let prompt = AlertnessRemote.prompt(from: message) else { return }
+            DispatchQueue.main.async {
+                self.receiveAlertnessPrompt(open: prompt.open, id: prompt.id, withTest: prompt.withTest,
+                                            sentAt: prompt.sentAt)
+            }
         case "jevStatus":
             guard let status = JevRemoteStatus(message: message) else {
                 logger.error("Malformed jevStatus from iPhone")
@@ -680,6 +810,12 @@ extension WatchSessionDelegate: WCSessionDelegate {
             DispatchQueue.main.async {
                 self.receiveSeatQuestion(open: question.open, id: question.id)
             }
+        case "alertnessPrompt":
+            guard let prompt = AlertnessRemote.prompt(from: userInfo) else { return }
+            DispatchQueue.main.async {
+                self.receiveAlertnessPrompt(open: prompt.open, id: prompt.id, withTest: prompt.withTest,
+                                            sentAt: prompt.sentAt)
+            }
         default:
             return
         }
@@ -709,7 +845,7 @@ extension WatchSessionDelegate: UNUserNotificationCenterDelegate {
         completionHandler(options)
     }
 
-    /// A button on the seat question. The default tap sends nothing.
+    /// A button on the seat question or the alertness rating. The default tap sends nothing.
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
@@ -720,6 +856,12 @@ extension WatchSessionDelegate: UNUserNotificationCenterDelegate {
            let id = (response.notification.request.content.userInfo["id"] as? NSNumber)?.doubleValue {
             answerSeatQuestion(answer, id: id)
         }
-        completionHandler()
+        if response.notification.request.content.categoryIdentifier == AlertnessRemote.categoryIdentifier,
+           let rating = WatchRating(rawValue: response.actionIdentifier),
+           let id = (response.notification.request.content.userInfo["id"] as? NSNumber)?.doubleValue {
+            let withTest = response.notification.request.content.userInfo["withTest"] as? Bool ?? false
+            answerAlertnessPrompt(rating, id: id, withTest: withTest)
+        }
+        whenNothingHeld(completionHandler)
     }
 }

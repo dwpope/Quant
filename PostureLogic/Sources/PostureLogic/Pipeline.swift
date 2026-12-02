@@ -71,6 +71,27 @@ public class Pipeline {
     /// from the phone or the Watch. Compared with `now()`, never with the frame clock.
     public var nudgesSilencedUntil: Date?
 
+    /// True while a reaction test holds judging (2026-12-02): Dave has lifted the phone, which is
+    /// also the camera, off its stand. Frames are dropped before judging, so nothing changes
+    /// state, nudges, runs the seat check or counts a near-miss; the latest sample is still
+    /// published, for the recalibration that ends the test, and each dropped frame's time goes to
+    /// `suspendedFramePublisher`, so the log can mark the stretch.
+    public var isSuspended = false
+
+    /// Each frame dropped while `isSuspended`, with a pose or without.
+    public let suspendedFramePublisher = PassthroughSubject<DroppedFrame, Never>()
+
+    /// A frame dropped while suspended: its time, and whether anyone was in view (a pose, or a
+    /// person without enough of one to build it), so the log can tell a walk away from the desk.
+    public struct DroppedFrame: Equatable, Sendable {
+        public let time: TimeInterval
+        public let personInView: Bool
+        public init(time: TimeInterval, personInView: Bool) {
+            self.time = time
+            self.personInView = personInView
+        }
+    }
+
     /// A frame's time, on the frame clock, and when it was judged, on the calendar clock.
     public struct JudgedFrame: Equatable, Sendable {
         public let time: TimeInterval
@@ -602,6 +623,10 @@ public class Pipeline {
     @MainActor
     func ingest(_ sample: PoseSample?, quality: TrackingQuality, at timestamp: TimeInterval) {
         latestSample = sample
+        if isSuspended {
+            suspendedFramePublisher.send(DroppedFrame(time: timestamp, personInView: sample != nil || quality != .lost))
+            return
+        }
         guard let sample else {
             judgeWithoutPose(at: timestamp, quality: quality == .lost ? .lost : .degraded)
             return
@@ -693,6 +718,10 @@ public class Pipeline {
     /// state, the nudge decision and the Watch froze; now the timers pause and the decision says
     /// tracking is too poor to judge.
     private func judgeWithoutPose(at timestamp: TimeInterval, quality: TrackingQuality) {
+        if isSuspended {
+            suspendedFramePublisher.send(DroppedFrame(time: timestamp, personInView: quality != .lost))
+            return
+        }
         if quality != .lost { trackingQuality = quality }
         let previousPostureState = postureState
         let newPostureState = postureEngine.updateWithoutPose(at: timestamp, quality: quality)

@@ -154,6 +154,32 @@ class AppModel: ObservableObject {
         }
     }
 
+    /// The alertness check (2026-12-02): Off changes nothing, Log only writes each prompt to the
+    /// posture log and sends nothing, Prompt asks on the Watch. Prompt by default.
+    @Published var alertnessMode: AlertnessMode {
+        didSet { UserDefaults.standard.set(alertnessMode.rawValue, forKey: Keys.alertnessMode) }
+    }
+
+    /// Reaction tests a day for the first two weeks of sessions: 3, 4 or 5.
+    @Published var reactionTestsPerDay: Int {
+        didSet {
+            UserDefaults.standard.set(reactionTestsPerDay, forKey: Keys.reactionTestsPerDay)
+            alertnessPrompter.testsPerDay = reactionTestsPerDay
+        }
+    }
+
+    /// A reaction test's length in seconds: 180 or 300. A new length starts the two weeks again,
+    /// as tests of different lengths don't compare.
+    @Published var reactionTestSeconds: Int {
+        didSet {
+            UserDefaults.standard.set(reactionTestSeconds, forKey: Keys.reactionTestSeconds)
+            if reactionTestSeconds != oldValue { restartAlertnessCalibration() }
+        }
+    }
+
+    static let reactionTestsPerDayChoices = [3, 4, 5]
+    static let reactionTestSecondsChoices = [180, 300]
+
     /// The open "Moved your seat?" question, mirrored from the pipeline.
     @Published private(set) var seatChangeQuestion: SeatChangeQuestion?
 
@@ -328,6 +354,16 @@ class AppModel: ObservableObject {
         /// the old key was only ever the old default, and would otherwise keep the cap on.
         static let maxNudgesPerHour = "com.quant.posture.maxNudgesPerHour.v2"
         static let seatChangeMode = "com.quant.seatChangeMode"
+        static let alertnessMode = "com.quant.alertnessMode"
+        static let reactionTestsPerDay = "com.quant.reactionTestsPerDay"
+        static let reactionTestSeconds = "com.quant.reactionTestSeconds"
+        /// The days (start-of-day times, seconds since 1970) that had a session with the
+        /// alertness check on, for its first two weeks.
+        static let alertnessSessionDays = "com.quant.alertnessSessionDays"
+        /// The prompter's `Memory`, as JSON.
+        static let alertnessPrompterMemory = "com.quant.alertnessPrompterMemory"
+        /// The prompt open on the Watch, as JSON (`StoredAlertnessPrompt`).
+        static let alertnessOpenPrompt = "com.quant.alertnessOpenPrompt"
         static let nudgesSilencedUntil = "com.quant.nudges.silencedUntil"
     }
 
@@ -395,6 +431,11 @@ class AppModel: ObservableObject {
         self.nudgeCooldown = defaults.object(forKey: Keys.nudgeCooldown) as? Double ?? Self.defaultNudgeCooldown
         self.maxNudgesPerHour = defaults.object(forKey: Keys.maxNudgesPerHour) as? Int ?? Self.defaultMaxNudgesPerHour
         self.seatChangeMode = defaults.string(forKey: Keys.seatChangeMode).flatMap(SeatChangeMode.init(rawValue:)) ?? .logOnly
+        self.alertnessMode = defaults.string(forKey: Keys.alertnessMode).flatMap(AlertnessMode.init(rawValue:)) ?? .prompt
+        let perDay = defaults.object(forKey: Keys.reactionTestsPerDay) as? Int
+        self.reactionTestsPerDay = perDay.flatMap { Self.reactionTestsPerDayChoices.contains($0) ? $0 : nil } ?? 4
+        let testSeconds = defaults.object(forKey: Keys.reactionTestSeconds) as? Int
+        self.reactionTestSeconds = testSeconds.flatMap { Self.reactionTestSecondsChoices.contains($0) ? $0 : nil } ?? 180
 
         let config = CalibrationConfig(
             samplingDuration: sampDur,
@@ -424,11 +465,20 @@ class AppModel: ObservableObject {
             .receive(on: RunLoop.main)
             .assign(to: &$rearCameraStatus)
 
+        alertnessPrompter.testsPerDay = reactionTestsPerDay
+        alertnessSessionDays = Set(defaults.array(forKey: Keys.alertnessSessionDays) as? [TimeInterval] ?? [])
+        alertnessPrompter.sessionDays = alertnessSessionDays.filter { $0 < startOfDay(Date().timeIntervalSince1970) }
+        if let data = defaults.data(forKey: Keys.alertnessPrompterMemory),
+           let memory = try? JSONDecoder().decode(AlertnessPrompter.Memory.self, from: data) {
+            alertnessPrompter.memory = memory
+        }
+
         loadBaseline()
         setupPipeline()
         loadNudgeSilence()
         setupWatchSubscriptions()
         updatePipelineThresholds()
+        resumeOpenAlertnessPrompt()
     }
 
     // MARK: - Silencing nudges
@@ -477,6 +527,404 @@ class AppModel: ObservableObject {
         let until = Date(timeIntervalSince1970: stored)
         nudgesSilencedUntil = until
         pipeline.nudgesSilencedUntil = until
+    }
+
+    // MARK: - The reaction test (2026-12-02)
+
+    /// Decides when to ask Dave how alert he is. Told here when a test ends and when a baseline
+    /// lands.
+    var alertnessPrompter = AlertnessPrompter()
+
+    /// The test on offer or under way, or nil. Non-nil: the phone shows the test's screens, through
+    /// to "Put me back on the stand".
+    @Published private(set) var reactionTest: ReactionTestOffer?
+    /// Which of the test's screens shows, for the view presenting it; nil with no test.
+    @Published private(set) var reactionTestStage: ReactionTestStage?
+
+    /// The device's motion, for telling when the phone is back on its stand. Tests swap it.
+    var stillness: any DeviceStillnessSource = DeviceStillnessService()
+
+    /// Runs `action` on the main actor after `delay` seconds. Tests swap it, so the waits below
+    /// run when the test says.
+    var schedulesAfter: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, action in
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            action()
+        }
+    }
+
+    /// An offer not started in this long is declined.
+    static let reactionTestOfferWait: TimeInterval = 300
+    /// Back on the stand, a recalibration not finished in this long is given up on, and judging
+    /// resumes on the old baseline: Dave may have gone for the walk, or laid the phone flat.
+    static let testRecalibrationWait: TimeInterval = 300
+    /// "Logged" stays up this long after a test that ran its length.
+    static let reactionTestLoggedFor: TimeInterval = 2
+
+    /// Listening for the phone back on its stand, from the test's end until it answers.
+    private var standReturn: StandReturnDetector?
+    /// The phone's gravity at the offer, on its stand; nil until read, or with no device motion.
+    private var standGravity: StandReturnDetector.Gravity?
+    /// The test whose recalibration is under way: judging resumes when its baseline lands.
+    private var testAwaitingBaseline: ReactionTestOffer?
+
+    /// Offers a test: from a prompt that carried one (`promptID`), or started by Dave himself
+    /// (nil). One at a time, and not while the last one's recalibration is still running.
+    /// Returns whether it was offered.
+    @discardableResult
+    func offerReactionTest(promptID: TimeInterval?, seconds: Int, now: Date = Date()) -> Bool {
+        guard reactionTest == nil, testAwaitingBaseline == nil else { return false }
+        let offer = ReactionTestOffer(promptID: promptID, seconds: seconds, offeredAt: now)
+        reactionTest = offer
+        reactionTestStage = .offered
+        // Read now, while the phone is still the camera on its stand: by Start it's in Dave's hand.
+        standGravity = nil
+        stillness.readGravity { [weak self] gravity in
+            guard let self, self.reactionTest == offer, self.standGravity == nil else { return }
+            self.standGravity = gravity
+        }
+        schedulesAfter(Self.reactionTestOfferWait) { [weak self] in
+            guard let self, self.reactionTest == offer, self.reactionTestStage == .offered else { return }
+            self.declineReactionTest(timedOut: true)
+        }
+        return true
+    }
+
+    /// Start tapped: Dave lifts the phone, so judging stops until it's back and recalibrated.
+    /// "Back" means at the stand's angle noted at the offer, not only still (2026-12-02 fix wave).
+    func startReactionTest(now: Date = Date()) {
+        guard let offer = reactionTest, reactionTestStage == .offered else { return }
+        reactionTestStage = .running
+        pipeline.isSuspended = true
+        logTest("start", promptID: offer.promptID, now: now)
+    }
+
+    /// The test finished, however it did: logged at once. One that ran its length shows "Logged"
+    /// for 2 s; one cut short (Cancel, or the app leaving the foreground) goes straight to "Put me
+    /// back on the stand", as the phone may already be down. Only a complete test uses up the day's,
+    /// and only one from a prompt: Dave's own are outside the limit. After a rating of Fading or
+    /// Sleepy, the walk line follows the test.
+    func finishReactionTest(_ summary: ReactionTestSummary, now: Date = Date()) {
+        guard let offer = reactionTest, reactionTestStage == .running else { return }
+        postureLogStore.append([.reactionTestEvent(summary, promptID: offer.promptID,
+                                                   selfStarted: offer.promptID == nil)])
+        if offer.promptID != nil {
+            alertnessPrompter.testRan(at: summary.startedAt, complete: summary.complete)
+            saveAlertnessMemory()
+        }
+        if let id = offer.promptID, id == walkLineAfterTest {
+            walkLineAfterTest = nil
+            sendWalkLine(now: now)
+        }
+        if !summary.aborted {
+            reactionTestStage = .logged
+            schedulesAfter(Self.reactionTestLoggedFor) { [weak self] in
+                guard let self, self.reactionTest == offer, self.reactionTestStage == .logged else { return }
+                self.reactionTestStage = .returning
+            }
+        } else {
+            reactionTestStage = .returning
+        }
+        waitForTheStand(offer, from: now)
+    }
+
+    /// "Not now", or no Start within 5 minutes (`timedOut`): logged, saying which (2026-12-02 fix
+    /// wave), and nothing was held. After a rating of Fading or Sleepy, the walk line goes now,
+    /// as there's no test for it to follow.
+    func declineReactionTest(timedOut: Bool = false, now: Date = Date()) {
+        guard let offer = reactionTest, reactionTestStage == .offered else { return }
+        reactionTest = nil
+        reactionTestStage = nil
+        standGravity = nil
+        logTest("declined", promptID: offer.promptID, reason: timedOut ? "timeout" : "notNow", now: now)
+        if let id = offer.promptID, id == walkLineAfterTest {
+            walkLineAfterTest = nil
+            sendWalkLine(now: now)
+        }
+        checkTurnHeldDuringTest()
+    }
+
+    /// Listens to the device's motion until the phone has been still for 5 s at the stand's angle,
+    /// or 5 minutes have passed. A phone with no motion to read never answers, so the 5 minutes are
+    /// also timed here.
+    private func waitForTheStand(_ offer: ReactionTestOffer, from now: Date) {
+        let detector = StandReturnDetector(startedAt: now.timeIntervalSince1970, standGravity: standGravity)
+        standReturn = detector
+        stillness.start { [weak self] rotation, acceleration, gravity, t in
+            guard let self, self.reactionTest == offer, var detector = self.standReturn else { return }
+            let outcome = detector.consider(rotation: rotation, acceleration: acceleration, gravity: gravity, at: t)
+            self.standReturn = detector
+            if outcome != .waiting { self.standAnswered(outcome, at: Date(timeIntervalSince1970: t)) }
+        }
+        schedulesAfter(StandReturnDetector.defaultGiveUpAfter) { [weak self] in
+            guard let self, self.reactionTest == offer, self.standReturn != nil else { return }
+            self.standAnswered(.gaveUp, at: Date())
+        }
+    }
+
+    /// Still on the stand: the usual "Sit well" calibration, as the stand will have shifted a
+    /// little, and judging resumes when its baseline lands. Never put back: judging resumes on the
+    /// old baseline, and the log says so.
+    private func standAnswered(_ outcome: StandReturnDetector.Outcome, at now: Date) {
+        guard let offer = reactionTest, outcome != .waiting else { return }
+        stillness.stop()
+        standReturn = nil
+        standGravity = nil
+        reactionTest = nil
+        reactionTestStage = nil
+        if outcome == .still {
+            testAwaitingBaseline = offer
+            needsCalibration = true
+            startCalibration()
+            schedulesAfter(Self.testRecalibrationWait) { [weak self] in
+                guard let self, self.testAwaitingBaseline == offer else { return }
+                self.testAwaitingBaseline = nil
+                // Calibration stops (its countdown too), and the old baseline is measured from.
+                self.needsCalibration = self.baseline == nil
+                self.startCalibration()
+                self.resumeUncalibrated(offer, now: Date())
+            }
+        } else {
+            resumeUncalibrated(offer, now: now)
+        }
+    }
+
+    private func resumeUncalibrated(_ offer: ReactionTestOffer, now: Date) {
+        logTest("resumedUncalibrated", promptID: offer.promptID, now: now)
+        resumeJudging(offer, now: now)
+    }
+
+    private func resumeJudging(_ offer: ReactionTestOffer, now: Date) {
+        pipeline.isSuspended = false
+        logTest("end", promptID: offer.promptID, now: now)
+        checkTurnHeldDuringTest()
+    }
+
+    /// True from an offer until judging resumes: the phone may be in Dave's hand, so a turn of
+    /// the camera waits (`cameraTurned`).
+    private var testHoldsTheCamera: Bool { reactionTestStage != nil || testAwaitingBaseline != nil }
+
+    /// A turn of the camera while the test held it was left alone, so the baseline wasn't deleted
+    /// by the phone turning in Dave's hand. Once it's over: still turned, the usual recalibration.
+    private func checkTurnHeldDuringTest() {
+        guard let orientation = cameraOrientation, baseline != nil,
+              baseline?.orientation != orientation else { return }
+        recalibrate()
+    }
+
+    private func logTest(_ value: String, promptID: TimeInterval?, reason: String? = nil, now: Date) {
+        postureLogStore.append(postureLogRecorder.testEvents(value, promptID: promptID, reason: reason, now: now))
+    }
+
+    /// A frame the pipeline dropped while a test holds judging: the 10-second metrics line goes on,
+    /// saying "test", with the face's readings in Front Face and no posture numbers. Dave counts as
+    /// there while taking the test or reading "Logged"; after it, by whether anyone is in view, so
+    /// a walk away from the desk is a break.
+    func logTestFrame(personInView: Bool = true, now: Date = Date()) {
+        guard !isReplaying else { return }
+        let faceService = arFaceService
+        let thresholds = pipeline.thresholds
+        let takingTheTest = reactionTestStage == .running || reactionTestStage == .logged
+        postureLogStore.append(postureLogRecorder.testMetricsEvents(
+            present: takingTheTest || personInView,
+            face: cameraMode == .frontFace
+                ? { faceService.faceSamples.summary(from: $0, to: $1) }
+                : { _, _ in nil },
+            baselineTakenAt: baseline?.timestamp,
+            headDropLine: thresholds.headDropThreshold,
+            forwardCreepLine: thresholds.forwardCreepThreshold, now: now))
+        postureLogFolder.saveIfDue(now: now)
+    }
+
+    // MARK: - The alertness check (2026-12-02)
+
+    /// An unanswered prompt closes after this long.
+    static let alertnessPromptExpiry: TimeInterval = 300
+    /// The only advice in this build, after a rating of Fading or Sleepy.
+    static let walkLine = "Time for a 2-minute walk?"
+
+    /// Tells the Watch a prompt opened or closed, with when it was sent. Tests swap it: the
+    /// simulator has no Watch.
+    var sendsAlertnessPrompt: @MainActor (WatchConnectivityService, Bool, AlertnessPrompt, Date) -> SeatQuestionDelivery =
+        { $0.sendAlertnessPrompt(open: $1, id: $2.id, withTest: $2.withTest, sentAt: $3) }
+    /// Sends the walk line to the Watch, as a nudge with the reason "walk" (2026-12-02 fix wave),
+    /// so the Watch shows it as a break. Tests swap it.
+    var sendsWalkLine: @MainActor (WatchConnectivityService, String) -> NudgeDelivery =
+        { $0.sendWalkLine(body: $1) }
+
+    /// Every day that had a session, kept across launches; the prompter is given those before
+    /// today.
+    private var alertnessSessionDays: Set<TimeInterval> = []
+    /// The prompt on the Watch, until it's answered, expires or the Watch drops it. Kept across
+    /// launches, so a relaunch still closes it on time and an on-time rating isn't taken as late.
+    private var openAlertnessPrompt: (prompt: AlertnessPrompt, sentAt: Date)? {
+        didSet {
+            if let open = openAlertnessPrompt,
+               let data = try? JSONEncoder().encode(StoredAlertnessPrompt(
+                   id: open.prompt.id, withTest: open.prompt.withTest, sentAt: open.sentAt.timeIntervalSince1970)) {
+                UserDefaults.standard.set(data, forKey: Keys.alertnessOpenPrompt)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Keys.alertnessOpenPrompt)
+            }
+        }
+    }
+    /// The prompt whose test, once it finishes, is followed by the walk line.
+    private var walkLineAfterTest: TimeInterval?
+
+    /// Starts the two weeks of four tests a day again.
+    func restartAlertnessCalibration() {
+        alertnessSessionDays = []
+        alertnessPrompter.sessionDays = []
+        UserDefaults.standard.removeObject(forKey: Keys.alertnessSessionDays)
+    }
+
+    /// "Start a test now": outside the day's limit, and logged as self-started.
+    func startReactionTestMyself() {
+        offerReactionTest(promptID: nil, seconds: reactionTestSeconds)
+    }
+
+    /// The camera started: a session starts, and today counts as a day with one. The prompter's
+    /// levels and its 15-minute wait start again only here and at a calibration, so an offer left
+    /// unanswered, when no windows are fed, keeps the session.
+    func alertnessSessionStarted(at now: Date) {
+        alertnessPrompter.sessionStarted(at: now.timeIntervalSince1970)
+        if alertnessMode != .off { noteAlertnessSessionDay(at: now.timeIntervalSince1970) }
+    }
+
+    /// Hands the prompter the posture log's 10-second metrics lines. Only real windows: none in
+    /// Off, during a replay or while a test is offered or showing, and never a "test" line.
+    func considerAlertness(_ events: [PostureLogEvent], now: Date = Date()) {
+        guard alertnessMode != .off, !isReplaying, reactionTestStage == nil else { return }
+        for line in events where line.kind == "metrics" && line.value != PostureLogRecorder.testState {
+            let window = Self.alertnessWindow(from: line)
+            noteAlertnessSessionDay(at: window.t)
+            guard let prompt = alertnessPrompter.consider(window) else { continue }
+            saveAlertnessMemory()
+            raiseAlertnessPrompt(prompt, now: now)
+        }
+    }
+
+    /// The prompter's day counts, last prompt and week of tests, kept so a relaunch doesn't reset
+    /// the budget, the 30-minute gap or the two tests a week.
+    private func saveAlertnessMemory() {
+        guard let data = try? JSONEncoder().encode(alertnessPrompter.memory) else { return }
+        UserDefaults.standard.set(data, forKey: Keys.alertnessPrompterMemory)
+    }
+
+    /// How the open prompt is kept across launches.
+    struct StoredAlertnessPrompt: Codable, Equatable {
+        let id: TimeInterval
+        let withTest: Bool
+        /// Seconds since 1970.
+        let sentAt: TimeInterval
+    }
+
+    /// At launch: a prompt left open by the last run is closed if its 5 minutes have passed, and
+    /// otherwise waits out the rest of them.
+    func resumeOpenAlertnessPrompt(now: Date = Date()) {
+        guard let data = UserDefaults.standard.data(forKey: Keys.alertnessOpenPrompt),
+              let stored = try? JSONDecoder().decode(StoredAlertnessPrompt.self, from: data) else { return }
+        let prompt = AlertnessPrompt(id: stored.id, sign: nil, withTest: stored.withTest, would: false)
+        let sentAt = Date(timeIntervalSince1970: stored.sentAt)
+        openAlertnessPrompt = (prompt, sentAt)
+        let left = Self.alertnessPromptExpiry - now.timeIntervalSince(sentAt)
+        if left <= 0 {
+            expireAlertnessPrompt(id: prompt.id)
+        } else {
+            schedulesAfter(left) { [weak self] in self?.expireAlertnessPrompt(id: prompt.id) }
+        }
+    }
+
+    /// A metrics line as the prompter reads it. Away or calibrating is an absence; the eye signs
+    /// only count with the face tracked for at least half the window.
+    static func alertnessWindow(from line: PostureLogEvent) -> AlertnessWindow {
+        let over = line.over ?? 0
+        let faceRead = (line.faceTrackedShare ?? 0) >= 0.5
+        return AlertnessWindow(
+            t: line.t, present: line.value != "absent" && line.value != "calibrating",
+            slouchedShare: over > 0 ? min(1, (line.slouched ?? 0) / Float(over)) : 0,
+            longBlinks: faceRead ? line.longBlinks : nil, yawns: faceRead ? line.yawns : nil,
+            sinceBreakMinutes: line.sinceBreakMinutes ?? 0)
+    }
+
+    private func startOfDay(_ t: TimeInterval) -> TimeInterval {
+        Calendar.current.startOfDay(for: Date(timeIntervalSince1970: t)).timeIntervalSince1970
+    }
+
+    /// Today had a session, and counts as a day before today from tomorrow.
+    private func noteAlertnessSessionDay(at t: TimeInterval) {
+        let today = startOfDay(t)
+        if alertnessSessionDays.insert(today).inserted {
+            UserDefaults.standard.set(alertnessSessionDays.sorted(), forKey: Keys.alertnessSessionDays)
+        }
+        alertnessPrompter.sessionDays = alertnessSessionDays.filter { $0 < today }
+    }
+
+    /// A would-prompt, or any prompt in Log only, is logged and never sent. In Prompt the Watch
+    /// asks, and the prompt closes there after 5 minutes unanswered.
+    private func raiseAlertnessPrompt(_ prompt: AlertnessPrompt, now: Date) {
+        guard !prompt.would, alertnessMode == .prompt else {
+            postureLogStore.append([.promptEvent(prompt, mode: alertnessMode, delivery: nil)])
+            return
+        }
+        let delivery = sendsAlertnessPrompt(watchService, true, prompt, now)
+        postureLogStore.append([.promptEvent(prompt, mode: .prompt, delivery: delivery)])
+        openAlertnessPrompt = (prompt, now)
+        schedulesAfter(Self.alertnessPromptExpiry) { [weak self] in self?.expireAlertnessPrompt(id: prompt.id) }
+    }
+
+    /// Unanswered for 5 minutes: closed on the Watch, the only close ever sent, and logged.
+    private func expireAlertnessPrompt(id: TimeInterval) {
+        guard let open = openAlertnessPrompt, open.prompt.id == id else { return }
+        openAlertnessPrompt = nil
+        _ = sendsAlertnessPrompt(watchService, false, open.prompt, open.sentAt)
+        postureLogStore.append([.promptClosedEvent(
+            id: id, why: "unanswered",
+            at: open.sentAt.addingTimeInterval(Self.alertnessPromptExpiry).timeIntervalSince1970)])
+    }
+
+    /// A rating from the Watch. For the open prompt: logged, the prompt closes (only here: the
+    /// Watch already shows "Logged" or "Test ready on your phone", and a close would delete it),
+    /// and its test, if it carried one, is offered. For a prompt already closed, or one never
+    /// sent, it's late and offers no test. Dave's own (no id) never offers one. After Fading or
+    /// Sleepy, the walk line, after the test if there is one. Only in Prompt: in Off or Log only a
+    /// rating is logged, and nothing is offered or sent.
+    func receiveAlertnessRating(_ report: WatchConnectivityService.AlertnessRatingReport, now: Date = Date()) {
+        let tired = report.rating == .fading || report.rating == .sleepy
+        guard let id = report.id, let open = openAlertnessPrompt, open.prompt.id == id else {
+            postureLogStore.append([.ratingEvent(report, late: report.id != nil)])
+            if tired { sendWalkLine(now: now) }
+            return
+        }
+        openAlertnessPrompt = nil
+        postureLogStore.append([.ratingEvent(report, late: false),
+                                .promptClosedEvent(id: id, why: "answered", at: report.at.timeIntervalSince1970)])
+        if open.prompt.withTest, alertnessMode == .prompt {
+            if offerReactionTest(promptID: id, seconds: reactionTestSeconds, now: now) {
+                if tired { walkLineAfterTest = id }
+                return
+            }
+            // A test already open, or the last one's recalibration running: said, not lost.
+            postureLogStore.append([.promptClosedEvent(id: id, why: "testBusy", at: now.timeIntervalSince1970)])
+        }
+        if tired { sendWalkLine(now: now) }
+    }
+
+    /// The Watch dropped a prompt that reached it too late: closed, so a rating for it is late.
+    func alertnessPromptDropped(id: TimeInterval, lateBy: TimeInterval, now: Date = Date()) {
+        if openAlertnessPrompt?.prompt.id == id { openAlertnessPrompt = nil }
+        postureLogStore.append([.promptClosedEvent(id: id, why: "dropped", lateBy: lateBy,
+                                                   at: now.timeIntervalSince1970)])
+    }
+
+    /// Sent only in Prompt. In Off or Log only it's logged as held.
+    private func sendWalkLine(now: Date) {
+        guard alertnessMode == .prompt else {
+            postureLogStore.append([.walkHeldEvent(mode: alertnessMode, now: now)])
+            return
+        }
+        let delivery = sendsWalkLine(watchService, Self.walkLine)
+        postureLogStore.append([.walkEvent(delivery, now: now)])
     }
 
     // MARK: - Pipeline Setup
@@ -700,6 +1148,11 @@ class AppModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // While a reaction test holds judging, the metrics line goes on, saying "test" (2026-12-02).
+        pipeline.suspendedFramePublisher
+            .sink { [weak self] frame in self?.logTestFrame(personInView: frame.personInView) }
+            .store(in: &cancellables)
+
         // Feed samples into the calibration engine while calibrating
         pipeline.$latestSample
             .compactMap { $0 }
@@ -761,8 +1214,9 @@ class AppModel: ObservableObject {
             events.append(line)
         }
         let faceService = arFaceService
+        var metricsLines: [PostureLogEvent] = []
         if let baseline, !needsCalibration, let metrics = pipeline.latestMetrics {
-            events += postureLogRecorder.metricsEvents(
+            metricsLines = postureLogRecorder.metricsEvents(
                 state: pipeline.postureState, metrics: metrics,
                 head: pipeline.latestSample.map {
                     PostureLogRecorder.HeadShape(keypoints: pipeline.latestKeypoints, pitch: $0.headPitch)
@@ -773,9 +1227,12 @@ class AppModel: ObservableObject {
                 baselineTakenAt: baseline.timestamp,
                 headDropLine: thresholds.headDropThreshold,
                 forwardCreepLine: thresholds.forwardCreepThreshold, now: now)
+            events += metricsLines
         }
-        events += postureLogRecorder.settingsEvents(PostureLogRecorder.lines(of: thresholds),
-                                                    build: Self.build, camera: cameraMode.rawValue, now: now)
+        events += postureLogRecorder.settingsEvents(
+            PostureLogRecorder.lines(of: thresholds), build: Self.build, camera: cameraMode.rawValue,
+            alertness: .init(mode: alertnessMode, testsPerDay: reactionTestsPerDay, testSeconds: reactionTestSeconds),
+            now: now)
         events += postureLogRecorder.calibrationEvents(needsCalibration ? nil : baseline, now: now)
         events += postureLogRecorder.events(
             state: needsCalibration ? .calibrating : pipeline.postureState, decision: decision,
@@ -783,6 +1240,7 @@ class AppModel: ObservableObject {
             headYaw: pipeline.latestSample.map { $0.headYaw - (baseline?.headYaw ?? 0) },
             nudgeRepeat: pipeline.nudgeRepeat, now: now)
         postureLogStore.append(events)
+        considerAlertness(metricsLines, now: now)
         postureLogFolder.saveIfDue(now: now)
     }
 
@@ -819,6 +1277,7 @@ class AppModel: ObservableObject {
         guard !cameraStoppedForHeat else { return }
         mirrorCheck.reset()
         try await startsCamera(activeService)
+        alertnessSessionStarted(at: Date())
     }
 
     /// Stops the camera at a critical thermal level, and starts it again once the phone cools.
@@ -879,6 +1338,14 @@ class AppModel: ObservableObject {
             .sink { [weak self] times in
                 self?.postureLogStore.append([PostureLogRecorder.notificationEvent(times)])
             }
+            .store(in: &cancellables)
+
+        // The alertness check's ratings, and prompts that reached the Watch too late (2026-12-02).
+        watchService.alertnessRatingReceived
+            .sink { [weak self] report in self?.receiveAlertnessRating(report) }
+            .store(in: &cancellables)
+        watchService.alertnessPromptDropped
+            .sink { [weak self] dropped in self?.alertnessPromptDropped(id: dropped.id, lateBy: dropped.lateBy) }
             .store(in: &cancellables)
 
         // Silencing nudges from the Watch, and telling it when a silence ends.
@@ -1627,7 +2094,9 @@ class AppModel: ObservableObject {
     }
 
     private func feedCalibration(_ sample: PoseSample) {
-        guard needsCalibration else { return }
+        // Not on frames from the phone in Dave's hand during a reaction test (2026-12-02): it
+        // recalibrates once back on its stand.
+        guard needsCalibration, reactionTestStage == nil else { return }
 
         // While waiting, detect good tracking and start countdown
         if case .waiting = calibrationStatus, !countdownCompleted {
@@ -1665,6 +2134,12 @@ class AppModel: ObservableObject {
         pipeline.baseline = oriented
         needsCalibration = false
         saveBaseline(oriented)
+        // The prompter's levels and wait restart; after a reaction test, judging resumes.
+        alertnessPrompter.calibrated(at: Date().timeIntervalSince1970)
+        if let test = testAwaitingBaseline {
+            testAwaitingBaseline = nil
+            resumeJudging(test, now: Date())
+        }
     }
 
     /// Which way round the camera's frames are, from the pipeline: nil until a frame has come.
@@ -1677,6 +2152,9 @@ class AppModel: ObservableObject {
     func cameraTurned(to orientation: FrameOrientation) {
         cameraOrientation = orientation
         postureLogStore.append([PostureLogRecorder.cameraEvent(orientation, now: Date())])
+        // Not while a reaction test holds the camera (2026-12-02): the phone turns in Dave's hand,
+        // and the baseline is kept for its return. Checked again when judging resumes.
+        guard !testHoldsTheCamera else { return }
         if needsCalibration || baseline?.orientation != orientation {
             recalibrate()
         }
@@ -1729,4 +2207,18 @@ class AppModel: ObservableObject {
         pipeline.baseline = saved
         needsCalibration = false
     }
+}
+
+/// A reaction test on offer (2026-12-02): from a prompt that carried one, or started by Dave
+/// (`promptID` nil), with its length in seconds.
+struct ReactionTestOffer: Equatable {
+    let promptID: TimeInterval?
+    let seconds: Int
+    let offeredAt: Date
+}
+
+/// Which of a reaction test's screens shows: the offer with Start and "Not now", the test, "Logged"
+/// for 2 s after one that ran its length, then "Put me back on the stand".
+enum ReactionTestStage: Equatable {
+    case offered, running, logged, returning
 }
