@@ -21,6 +21,7 @@ nonisolated struct PostureLogEvent: Codable, Equatable {
     /// say "test" too; "walk": the line "Time for a 2-minute walk?" sent to the Watch after a
     /// rating of Fading or Sleepy, with how it left, or the mode that held it back (2026-12-02);
     /// "eatingCheck" and "eating": the eating check's photos and Dave eating (2026-12-02).
+    /// "app": Aware going to the "background" or coming back to the "foreground" (2026-12-03).
     var kind: String
     /// "good", "drifting", "bad", "absent", "calibrating"; "none", "pending:<reason>",
     /// "fire:<reason>", "suppressed:<reason>"; a task mode; how a nudge left for the Watch
@@ -155,6 +156,9 @@ nonisolated struct PostureLogEvent: Codable, Equatable {
     /// the readings behind it (a comma list, sorted) and, for near-misses, how many.
     var trigger: String? = nil
     var reason: String? = nil
+    /// On an "app" line coming back to the foreground (2026-12-03): seconds spent in the background,
+    /// one decimal. `reason` is "switched" or "locked".
+    var awaySeconds: Double? = nil
     var count: Int? = nil
     /// On a "seat" line: the values that raised the question, by reading. Near-misses: each counted
     /// near-miss's peak. On return: the two window medians. Five decimals.
@@ -192,6 +196,38 @@ nonisolated struct PostureLogEvent: Codable, Equatable {
     var lines: [String: Float]? = nil
     /// On a "calibration" line (2026-11-19): the baseline's numbers, by name.
     var baseline: [String: Float]? = nil
+}
+
+/// Tells locking the phone from switching to another app (2026-12-03), and builds the "app" lines.
+/// `protectedDataWillBecomeUnavailable` fires only when the phone locks with a passcode set; with
+/// none it never fires, so every return reads "switched".
+struct AppSwitchTracker {
+    private var backgroundedAt: Date?
+    private var locked = false
+
+    /// The line for going to the background.
+    mutating func didEnterBackground(at now: Date) -> PostureLogEvent {
+        backgroundedAt = now
+        locked = false
+        return PostureLogEvent(t: now.timeIntervalSince1970, kind: "app", value: "background")
+    }
+
+    /// Call when protected data is about to become unavailable (the phone locks).
+    mutating func protectedDataWillBecomeUnavailable() {
+        if backgroundedAt != nil { locked = true }
+    }
+
+    /// The line for coming back, and whether it was a switch (the frame gap should be bridged).
+    mutating func willEnterForeground(at now: Date) -> (event: PostureLogEvent, switched: Bool) {
+        let away = backgroundedAt.map { now.timeIntervalSince($0) } ?? 0
+        var event = PostureLogEvent(t: now.timeIntervalSince1970, kind: "app", value: "foreground")
+        event.reason = locked ? "locked" : "switched"
+        event.awaySeconds = (away * 10).rounded() / 10
+        let switched = !locked
+        backgroundedAt = nil
+        locked = false
+        return (event, switched)
+    }
 }
 
 /// Decides what's worth a line: changes, and a tick a minute while nothing changes. The
@@ -435,6 +471,13 @@ struct PostureLogRecorder {
     private var absentSince: TimeInterval?
     /// The time of the last frame noted, of any state.
     private var lastFrameAt: TimeInterval?
+
+    /// Moves the last frame to `now` (2026-12-03), so the gap from Aware being switched away from
+    /// (Dave typing in another app at his desk) is neither a break nor an absence. An absence
+    /// already running and the stretch's start are left alone.
+    mutating func bridgeGap(at now: Date) {
+        lastFrameAt = now.timeIntervalSince1970
+    }
     /// An absence this long is a break.
     static let breakAfter: TimeInterval = 120
 

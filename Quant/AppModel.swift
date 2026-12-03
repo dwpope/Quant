@@ -235,6 +235,8 @@ class AppModel: ObservableObject {
         return nil
     }
 
+    private var appSwitchTracker = AppSwitchTracker()
+
     private func logSeat(_ event: PostureLogEvent) {
         lastSeatLine = event
         postureLogStore.append([event])
@@ -1285,7 +1287,25 @@ class AppModel: ObservableObject {
         // The posture log's folder gets the day so far as the app goes to the background
         // (2026-11-17), so it's there as Dave leaves his desk.
         NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
-            .sink { [weak self] _ in self?.copyPostureLogBeforeSuspending() }
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.postureLogStore.append([self.appSwitchTracker.didEnterBackground(at: Date())])
+                self.copyPostureLogBeforeSuspending()
+            }
+            .store(in: &cancellables)
+        // Switching to another app at the desk is told from locking the phone (2026-12-03): a
+        // switch's frame gap isn't a break.
+        NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)
+            .sink { [weak self] _ in self?.appSwitchTracker.protectedDataWillBecomeUnavailable() }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let now = Date()
+                let back = self.appSwitchTracker.willEnterForeground(at: now)
+                if back.switched { self.postureLogRecorder.bridgeGap(at: now) }
+                self.postureLogStore.append([back.event])
+            }
             .store(in: &cancellables)
 
         // React to nudge fire decisions — deliver feedback and record.
