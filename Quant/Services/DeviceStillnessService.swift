@@ -19,6 +19,10 @@ protocol DeviceStillnessSource: AnyObject {
 /// simulator); the app gives up waiting after 5 minutes either way. One stream serves both the
 /// one-off gravity read and the stand's wait, and stops when neither wants it.
 final class DeviceStillnessService: DeviceStillnessSource {
+    // Teardown only releases stored properties. `nonisolated`, as on every main-actor class
+    // AppModel owns: the isolated-deinit shim corrupts the heap in XCTest's dealloc path.
+    nonisolated deinit {}
+
     private lazy var manager = CMMotionManager()
     private var sampleHandler: ((Double, Double, StandReturnDetector.Gravity, TimeInterval) -> Void)?
     private var gravityHandler: ((StandReturnDetector.Gravity) -> Void)?
