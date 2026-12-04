@@ -8,19 +8,15 @@
 import SwiftUI
 
 /// All the tiles in one scroll (2026-12-04; they were two fixed pages). The four ratings come first,
-/// as the two-week report needs them, then what else Dave marks. Yawn, Silence, Calibrate and Camera are a
-/// scroll down; a row is always cut off at the bottom, so it's clear there is more.
+/// as the two-week report needs them, then what else Dave marks. The rest are a scroll down.
 struct TilesView: View {
     @ObservedObject var sessionDelegate: WatchSessionDelegate
     /// "Test ready on your phone" or "Logged", after a tile answered a prompt.
     @State private var answered: String?
 
     var body: some View {
-        GeometryReader { geometry in
-            ScrollView {
-                TileGrid(sessionDelegate: sessionDelegate, answered: $answered,
-                         rowHeight: TileGrid.rowHeight(fitting: geometry.size.height))
-            }
+        ScrollView {
+            TileGrid(sessionDelegate: sessionDelegate, answered: $answered)
         }
         .overlay {
             if let answered {
@@ -44,17 +40,16 @@ struct TilesView: View {
 struct TileGrid: View {
     @ObservedObject var sessionDelegate: WatchSessionDelegate
     @Binding var answered: String?
-    let rowHeight: CGFloat
     /// The tile that just took a tap, to show a tick for a second.
     @State private var justTapped: String?
     @State private var choosingSilence = false
 
-    private static let spacing: CGFloat = 4
+    /// Wide enough that a tap off a tile's edge lands on nothing, not on its neighbour.
+    private static let spacing: CGFloat = 8
 
-    /// About four rows, and part of the next.
-    static func rowHeight(fitting height: CGFloat) -> CGFloat {
-        max(36, (height - spacing * 4 - 10) / 4)
-    }
+    /// The same on every Watch. They were 36, 4 apart, and Dave worried about hitting
+    /// the wrong one (2026-12-04).
+    private static let rowHeight: CGFloat = 52
 
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Self.spacing), count: 2),
@@ -68,13 +63,13 @@ struct TileGrid: View {
             mark("Eating", symbol: "fork.knife") { sessionDelegate.tapEating() }
             mark(.yawning)
             silenceTile
-                .frame(height: rowHeight)
+                .frame(height: Self.rowHeight)
 
             Button { sessionDelegate.sendCalibrateRequest() } label: {
                 label("Calibrate", symbol: "scope")
             }
-            .buttonStyle(TileStyle(colour: .accentColor, filled: true))
-            .frame(height: rowHeight)
+            .buttonStyle(TileStyle(colour: .blue, filled: true))
+            .frame(height: Self.rowHeight)
             .disabled(!sessionDelegate.isConnected)
 
             Button {
@@ -83,7 +78,7 @@ struct TileGrid: View {
                 label("Camera", symbol: sessionDelegate.phoneShowsCamera ? "eye.slash" : "eye")
             }
             .buttonStyle(TileStyle(colour: .blue, filled: true))
-            .frame(height: rowHeight)
+            .frame(height: Self.rowHeight)
             .disabled(!sessionDelegate.isPhoneReachable)
             .accessibilityLabel(Text(CameraPreviewRemote.buttonTitle(phoneShows: sessionDelegate.phoneShowsCamera)))
         }
@@ -109,19 +104,19 @@ struct TileGrid: View {
             label(title, symbol: justTapped == title ? "checkmark" : symbol)
         }
         .buttonStyle(TileStyle(colour: .gray))
-        .frame(height: rowHeight)
+        .frame(height: Self.rowHeight)
         .accessibilityLabel(Text(title))
     }
 
     private func label(_ title: String, symbol: String?) -> some View {
-        HStack(spacing: 4) {
+        VStack(spacing: 2) {
             if let symbol { Image(systemName: symbol) }
             Text(title)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
+                .lineLimit(1)
                 .minimumScaleFactor(0.7)
         }
-        .font(.footnote)
+        .font(.subheadline)
+        .padding(.horizontal, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
