@@ -224,6 +224,43 @@ final class LunchCheckFlowTests: XCTestCase {
         XCTAssertTrue(scheduled.isEmpty)
     }
 
+    // MARK: - Silence (2026-12-04)
+
+    private func cleanSilence() { UserDefaults.standard.removeObject(forKey: "com.quant.nudges.silencedUntil") }
+
+    func test_silenced_takesNoPhoto_untilItEnds() async {
+        defer { cleanSilence() }
+        let (model, transport) = makeModel(replies: [(200, #"{"eating":0.2}"#)])
+        model.silenceNudges(forMinutes: 30, now: Date(timeIntervalSince1970: t0))
+        await line(model, at: t0 + 60)
+        XCTAssertEqual(photosTaken, 0)
+        XCTAssertTrue(transport.calls.isEmpty)
+        await line(model, at: t0 + 1801)
+        XCTAssertEqual(photosTaken, 1)
+    }
+
+    func test_silencedWhileThePhotoIsTaken_sendsNothing() async {
+        defer { cleanSilence() }
+        let (model, transport) = makeModel(replies: [(200, #"{"eating":0.9}"#)])
+        model.takesLunchPhoto = { [unowned self] _ in
+            model.silenceNudges(forMinutes: 30, now: Date(timeIntervalSince1970: self.t0))
+            return self.photo
+        }
+        await line(model, at: t0)
+        XCTAssertTrue(transport.calls.isEmpty)
+        XCTAssertTrue(told.isEmpty)
+    }
+
+    func test_silencedWhileJevAnswers_asksNothing() async {
+        defer { cleanSilence() }
+        let (model, transport) = makeModel(replies: [(200, #"{"eating":0.9}"#)])
+        let t0 = self.t0
+        transport.whileAnswering = { model.silenceNudges(forMinutes: 30, now: Date(timeIntervalSince1970: t0)) }
+        await line(model, at: t0)
+        XCTAssertEqual(transport.calls.count, 1)
+        XCTAssertTrue(told.isEmpty)
+    }
+
     // MARK: - Answers
 
     private func asked(_ model: AppModel) async {

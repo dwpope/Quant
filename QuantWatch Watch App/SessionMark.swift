@@ -8,11 +8,12 @@
 import Foundation
 
 /// A moment Dave marks during a session (2026-11-27), so the posture log says when he looked
-/// down, craned, moved his seat, yawned, felt sluggish or sat well, instead of his remembering.
+/// down, craned, moved his seat or yawned, instead of his remembering. "Tired" and "Sitting well"
+/// went on 2026-12-04: the ratings cover them.
 /// The phone's `WatchConnectivityService.sessionMark(from:)` reads the message; a mark is a note
 /// only, never a recalibration or an answer.
 enum SessionMark: String, CaseIterable, Identifiable {
-    case lookingDown, craning, movedSeat, yawning, sluggish, sittingWell
+    case lookingDown, craning, movedSeat, yawning
 
     var id: String { rawValue }
 
@@ -23,8 +24,6 @@ enum SessionMark: String, CaseIterable, Identifiable {
         case .craning: return "Head fwd"
         case .movedSeat: return "Moved"
         case .yawning: return "Yawn"
-        case .sluggish: return "Tired"
-        case .sittingWell: return "Sitting well"
         }
     }
 
@@ -34,8 +33,6 @@ enum SessionMark: String, CaseIterable, Identifiable {
         case .craning: return "arrow.forward.circle"
         case .movedSeat: return "chair"
         case .yawning: return "mouth"
-        case .sluggish: return "tortoise"
-        case .sittingWell: return "checkmark.circle"
         }
     }
 

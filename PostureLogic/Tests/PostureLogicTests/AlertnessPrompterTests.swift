@@ -213,6 +213,17 @@ final class AlertnessPrompterTests: XCTestCase {
         XCTAssertEqual(prompts[2].id - prompts[1].id, 1800)
     }
 
+    func test_aSilencedPrompt_isGivenBack_toItsOwnBudget() {
+        var p = AlertnessPrompter()
+        p.memory = .init(signToday: 2, randomToday: 1)
+        p.silenced(AlertnessPrompt(id: 1, sign: .slouch, withTest: false, would: false))
+        XCTAssertEqual(p.memory, .init(signToday: 1, randomToday: 1))
+        p.silenced(AlertnessPrompt(id: 2, sign: nil, withTest: true, would: false))
+        XCTAssertEqual(p.memory, .init(signToday: 1, randomToday: 0))
+        p.silenced(AlertnessPrompt(id: 3, sign: .slouch, withTest: false, would: true))
+        XCTAssertEqual(p.memory, .init(signToday: 1, randomToday: 0), "a would-prompt used none")
+    }
+
     func test_threeSignLedAndThreeRandomADay() {
         var (p, t0) = started()
         let signs = feed(&p, from: t0, for: 5 * 3600, yawns: 1).filter { !$0.would }

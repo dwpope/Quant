@@ -517,6 +517,12 @@ class AppModel: ObservableObject {
     /// What the pipeline is holding nudges back until. For the tests and the diagnostics panel.
     var pipelineNudgesSilencedUntil: Date? { pipeline.nudgesSilencedUntil }
 
+    /// Whether Dave's silence covers `t`. Alertness prompts, the walk line and the eating check keep
+    /// to it too (2026-12-04), for meetings.
+    private func isSilenced(at t: TimeInterval) -> Bool {
+        nudgesSilencedUntil.map { t < $0.timeIntervalSince1970 } ?? false
+    }
+
     func silenceNudges(forMinutes minutes: Int, now: Date = Date()) {
         setNudgeSilence(until: now.addingTimeInterval(TimeInterval(minutes) * 60))
     }
@@ -852,8 +858,14 @@ class AppModel: ObservableObject {
             let window = Self.alertnessWindow(from: line, cameraMode: cameraMode)
             noteAlertnessSessionDay(at: window.t)
             guard let prompt = alertnessPrompter.consider(window) else { continue }
+            let silenced = alertnessMode == .prompt && !prompt.would && isSilenced(at: now.timeIntervalSince1970)
+            if silenced { alertnessPrompter.silenced(prompt) }
             saveAlertnessMemory()
-            raiseAlertnessPrompt(prompt, now: now)
+            if silenced {
+                postureLogStore.append([.promptEvent(prompt, mode: .prompt, delivery: nil, silenced: true)])
+            } else {
+                raiseAlertnessPrompt(prompt, now: now)
+            }
         }
     }
 
@@ -973,10 +985,14 @@ class AppModel: ObservableObject {
                                                    at: now.timeIntervalSince1970)])
     }
 
-    /// Sent only in Prompt. In Off or Log only it's logged as held.
+    /// Sent only in Prompt. In Off or Log only it's logged as held, and in a silence as silenced.
     private func sendWalkLine(now: Date) {
         guard alertnessMode == .prompt else {
             postureLogStore.append([.walkHeldEvent(mode: alertnessMode, now: now)])
+            return
+        }
+        guard !isSilenced(at: now.timeIntervalSince1970) else {
+            postureLogStore.append([.walkHeldEvent(mode: alertnessMode, why: "silenced", now: now)])
             return
         }
         let delivery = sendsWalkLine(watchService, Self.walkLine)
@@ -1033,7 +1049,7 @@ class AppModel: ObservableObject {
     /// open, and none in a replay.
     func considerLunch(_ events: [PostureLogEvent], now: Date = Date()) {
         guard lunchCheckEnabled, !isReplaying, lunchCheckRun == nil, openLunchQuestion == nil else { return }
-        for line in events where line.kind == "metrics" {
+        for line in events where line.kind == "metrics" && !isSilenced(at: line.t) {
             let testing = testHoldsTheCamera || line.value == PostureLogRecorder.testState
             guard lunchCheck.shouldCheck(at: line.t, present: line.value != "absent", testRunning: testing)
             else { continue }
@@ -1053,8 +1069,8 @@ class AppModel: ObservableObject {
                 self.postureLogStore.append([.eatingCheckEvent("failed", at: t, reason: "noPhoto")])
                 return
             }
-            // Switched off while the photo was taken (2026-12-02 fix wave): it goes nowhere.
-            guard self.lunchCheckEnabled else { return }
+            // Switched off or silenced while the photo was taken (2026-12-02 fix wave): it goes nowhere.
+            guard self.lunchCheckEnabled, !self.isSilenced(at: t) else { return }
             do {
                 let eating = try await client.isEating(jpeg: photo)
                 self.jevSaidEating(eating, photoAt: t)
@@ -1066,9 +1082,10 @@ class AppModel: ObservableObject {
 
     /// Under the line, logged. At or over it, the Watch asks, with the photo's time as the
     /// question's sending time, and it closes there after 5 minutes unanswered.
-    /// Switched off while Jev answered: nothing asked and nothing logged, as if the check never ran.
+    /// Switched off or silenced while Jev answered: nothing asked and nothing logged, as if the
+    /// check never ran.
     private func jevSaidEating(_ eating: Double, photoAt t: TimeInterval) {
-        guard lunchCheckEnabled else { return }
+        guard lunchCheckEnabled, !isSilenced(at: t) else { return }
         guard eating >= Self.eatingLine else {
             postureLogStore.append([.eatingCheckEvent("below", at: t, eating: eating)])
             return

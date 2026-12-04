@@ -1081,9 +1081,9 @@ extension PostureLogEvent {
     /// wave), and else the mode's name; `via` says how the Watch was told. A sign's evidence goes
     /// on the line too.
     static func promptEvent(_ prompt: AlertnessPrompt, mode: AlertnessMode,
-                            delivery: SeatQuestionDelivery?) -> PostureLogEvent {
+                            delivery: SeatQuestionDelivery?, silenced: Bool = false) -> PostureLogEvent {
         var event = PostureLogEvent(t: prompt.id, kind: "prompt", value: prompt.sign?.rawValue ?? "random")
-        event.reason = prompt.held ? "held" : prompt.would ? "would" : mode.rawValue
+        event.reason = prompt.held ? "held" : prompt.would ? "would" : silenced ? "silenced" : mode.rawValue
         event.via = delivery?.rawValue
         event.promptID = prompt.id
         event.withTest = prompt.withTest
@@ -1146,10 +1146,11 @@ extension PostureLogEvent {
         PostureLogEvent(t: now.timeIntervalSince1970, kind: "walk", value: delivery.rawValue)
     }
 
-    /// The walk line not sent, as the mode (Off or Log only, the value) sends nothing.
-    static func walkHeldEvent(mode: AlertnessMode, now: Date) -> PostureLogEvent {
+    /// The walk line not sent: the mode (Off or Log only, the value) sends nothing ("held"), or
+    /// Dave had silenced the app ("silenced").
+    static func walkHeldEvent(mode: AlertnessMode, why: String = "held", now: Date) -> PostureLogEvent {
         var event = PostureLogEvent(t: now.timeIntervalSince1970, kind: "walk", value: mode.rawValue)
-        event.reason = "held"
+        event.reason = why
         return event
     }
 

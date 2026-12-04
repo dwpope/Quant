@@ -129,6 +129,14 @@ public struct AlertnessPrompter {
         }
     }
 
+    /// A prompt that was due while Dave had silenced the app (2026-12-04) and never reached him: it
+    /// uses none of the day's prompts. The 30-minute gap still runs from it, so a long silence
+    /// doesn't log one every window.
+    public mutating func silenced(_ prompt: AlertnessPrompt) {
+        guard !prompt.would else { return }
+        if prompt.sign == nil { randomToday = max(0, randomToday - 1) } else { signToday = max(0, signToday - 1) }
+    }
+
     public mutating func consider(_ window: AlertnessWindow) -> AlertnessPrompt? {
         let t = window.t
         if waitFrom == nil { waitFrom = t }

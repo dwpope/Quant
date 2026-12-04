@@ -137,6 +137,50 @@ final class AlertnessFlowTests: XCTestCase {
         XCTAssertNil(model.reactionTest, "the test is offered only after a rating")
     }
 
+    // MARK: - Silence (2026-12-04): in a meeting, nothing is asked
+
+    private func cleanSilence() { UserDefaults.standard.removeObject(forKey: "com.quant.nudges.silencedUntil") }
+
+    func test_silenced_sendsNothing_andLogsThePromptAsSilenced() throws {
+        defer { cleanSilence() }
+        let model = makeModel()
+        model.silenceNudges(forMinutes: 60, now: t0)
+        let id = prompted(model, withTest: true)
+        XCTAssertTrue(told.isEmpty)
+        XCTAssertFalse(scheduled.contains { $0.delay == 300 }, "nothing is open, so nothing expires")
+        let line = try XCTUnwrap(lines("prompt").first)
+        XCTAssertEqual(line.reason, "silenced")
+        XCTAssertEqual(line.promptID, id)
+        XCTAssertNil(line.via)
+    }
+
+    func test_aSilencedPrompt_usesNoneOfTheDaysPrompts_butKeepsTheGap() {
+        defer { cleanSilence() }
+        let model = makeModel()
+        model.silenceNudges(forMinutes: 60, now: t0)
+        let id = prompted(model)
+        XCTAssertEqual(model.alertnessPrompter.memory.randomToday, 0)
+        XCTAssertEqual(model.alertnessPrompter.memory.lastPromptAt, id)
+    }
+
+    func test_afterTheSilence_promptsAreSentAgain() {
+        defer { cleanSilence() }
+        let model = makeModel()
+        model.silenceNudges(forMinutes: 10, now: t0)
+        prompted(model)   // at 15 minutes
+        XCTAssertEqual(told.count, 1)
+    }
+
+    func test_silenced_holdsTheWalkLine_andLogsTheRating() {
+        defer { cleanSilence() }
+        let model = makeModel()
+        model.silenceNudges(forMinutes: 60, now: Date())
+        rate(model, .sleepy, id: nil, at: Date().timeIntervalSince1970)
+        XCTAssertTrue(nudgeLines.isEmpty)
+        XCTAssertEqual(lines("rating").count, 1)
+        XCTAssertEqual(lines("walk").map(\.reason), ["silenced"])
+    }
+
     func test_logOnly_sendsNothing_andLogsAWouldPrompt() throws {
         let model = makeModel(.logOnly)
         let id = prompted(model, withTest: true)

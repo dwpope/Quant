@@ -13,11 +13,10 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            // The marks first (2026-11-27), so a raised wrist mid-session lands on them; the
-            // rest is one swipe down, as it was.
+            // The tiles first (2026-11-27), so a raised wrist mid-session lands on them; scrolling
+            // past the last one reaches the rest.
             TabView {
-                MarkGridView(sessionDelegate: sessionDelegate)
-                AlertnessTilesView(sessionDelegate: sessionDelegate)
+                TilesView(sessionDelegate: sessionDelegate)
                 statusPage
             }
             .tabViewStyle(.verticalPage)

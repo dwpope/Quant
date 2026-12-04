@@ -170,6 +170,8 @@ def counts(events):
                 prompts["would"] += 1
             elif e.get("reason") == "held":
                 prompts["held"] += 1
+            elif e.get("reason") == "silenced":  # due while Dave had silenced the app: never sent
+                prompts["silenced"] += 1
             else:
                 prompts[v] += 1
     for e in ratings(events):

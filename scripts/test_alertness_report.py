@@ -97,8 +97,11 @@ class SummaryTests(unittest.TestCase):
               {"kind": "test", "t": 8, "value": "declined", "reason": "notNow"},
               {"kind": "test", "t": 9, "value": "declined", "reason": "timeout"},
               {"kind": "test", "t": 10, "value": "resumedUncalibrated"},
-              {"kind": "prompt", "t": 11, "value": "closed", "reason": "testBusy", "promptID": 3}]
+              {"kind": "prompt", "t": 11, "value": "closed", "reason": "testBusy", "promptID": 3},
+              {"kind": "prompt", "t": 12, "value": "random", "reason": "silenced", "promptID": 12}]
         c = r.counts(ev)
+        self.assertEqual(c["prompts"]["silenced"], 1)
+        self.assertEqual(c["prompts"]["random"], 1, "a silenced one isn't counted as sent")
         self.assertEqual(c["prompts"]["yawns"], 1)
         self.assertEqual(c["prompts"]["would"], 1)
         self.assertEqual(c["closed"]["unanswered"], 1)

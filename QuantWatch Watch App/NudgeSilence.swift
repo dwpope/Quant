@@ -36,6 +36,12 @@ enum NudgeSilence {
         return Date(timeIntervalSince1970: seconds)
     }
 
+    /// The Silence tile's word (2026-12-04), or when the silence ends while one is on.
+    static func tileTitle(until: Date?, now: Date) -> String {
+        guard let until, isSilenced(until: until, now: now) else { return "Silence" }
+        return until.formatted(date: .omitted, time: .shortened)
+    }
+
     static func isSilenced(until: Date?, now: Date) -> Bool {
         guard let until else { return false }
         return now < until
