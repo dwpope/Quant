@@ -36,10 +36,16 @@ public struct FaceSignalSummary: Equatable, Sendable {
     public let distanceLow: Float?
     public let distanceMedian: Float?
     public let distanceHigh: Float?
+    /// The widest the mouth opened over tracked time (2026-12-07, two decimals), nil when nothing
+    /// was tracked; and the longest stretch at least 0.3 open that ended in the window, nil when
+    /// none did. Logged to set the yawn line from Dave's Yawn taps.
+    public let jawOpenPeak: Float?
+    public let mouthOpenLongestMs: Int?
 
     public init(trackedShare: Float, eyesClosedShare: Float?, longBlinks: Int,
                 longestClosureMs: Int?, yawns: Int, distanceLow: Float?,
-                distanceMedian: Float?, distanceHigh: Float?) {
+                distanceMedian: Float?, distanceHigh: Float?, jawOpenPeak: Float? = nil,
+                mouthOpenLongestMs: Int? = nil) {
         self.trackedShare = trackedShare
         self.eyesClosedShare = eyesClosedShare
         self.longBlinks = longBlinks
@@ -48,6 +54,8 @@ public struct FaceSignalSummary: Equatable, Sendable {
         self.distanceLow = distanceLow
         self.distanceMedian = distanceMedian
         self.distanceHigh = distanceHigh
+        self.jawOpenPeak = jawOpenPeak
+        self.mouthOpenLongestMs = mouthOpenLongestMs
     }
 }
 
@@ -58,6 +66,8 @@ public enum FaceSignals {
     static let longBlink: TimeInterval = 0.3
     static let yawnAt: Float = 0.6
     static let yawnHold: TimeInterval = 2.0
+    /// The mouth at least this open counts towards `mouthOpenLongestMs`.
+    static let mouthOpenAt: Float = 0.3
     /// A face dropout longer than this discards an open closure or yawn.
     static let dropoutLimit: TimeInterval = 0.2
     /// A sample stands for at most this long.
@@ -77,6 +87,7 @@ public enum FaceSignals {
 
         var total = 0.0, tracked = 0.0, closed = 0.0
         var distances: [Float] = []
+        var jawPeak: Float?
         for i in inWindow {
             let s = sorted[i]
             let next = i + 1 < sorted.count ? sorted[i + 1].t - s.t : sampleCap
@@ -85,12 +96,14 @@ public enum FaceSignals {
             guard s.tracked else { continue }
             tracked += weight
             if isClosed(s) { closed += weight }
+            jawPeak = max(jawPeak ?? s.jawOpen, s.jawOpen)
             if let d = s.distance { distances.append(d) }
         }
         distances.sort()
 
         let closures = episodes(sorted, to: to, from: from, active: isClosed)
         let yawns = episodes(sorted, to: to, from: from) { $0.jawOpen >= yawnAt }
+        let mouthOpen = episodes(sorted, to: to, from: from) { $0.jawOpen >= mouthOpenAt }
 
         return FaceSignalSummary(
             trackedShare: total > 0 ? Float(tracked / total) : 0,
@@ -100,7 +113,9 @@ public enum FaceSignals {
             yawns: yawns.filter { $0 >= yawnHold - slack }.count,
             distanceLow: distances.first,
             distanceMedian: distances.isEmpty ? nil : distances[distances.count / 2],
-            distanceHigh: distances.last)
+            distanceHigh: distances.last,
+            jawOpenPeak: jawPeak.map { ($0 * 100).rounded() / 100 },
+            mouthOpenLongestMs: mouthOpen.max().map { Int(($0 * 1000).rounded()) })
     }
 
     private static func isClosed(_ s: FaceSample) -> Bool {

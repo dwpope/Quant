@@ -114,6 +114,10 @@ nonisolated struct PostureLogEvent: Codable, Equatable {
     var faceDistanceLow: Float? = nil
     var faceDistanceMedian: Float? = nil
     var faceDistanceHigh: Float? = nil
+    /// The widest the mouth opened in the window, and its longest stretch at least 0.3 open in ms
+    /// (2026-12-07), to set the yawn line from Dave's Yawn taps. Front Face only.
+    var jawOpenPeak: Float? = nil
+    var mouthOpenLongestMs: Int? = nil
     /// On a "metrics" line (2026-12-02), where the head pointed over the present frames of the
     /// window, against the calibrated angles (`HeadTurnShare`): shares turned 25 degrees or more
     /// (and of those to the left and to the right), looks away of 3 seconds or more that ended
@@ -570,6 +574,8 @@ struct PostureLogRecorder {
                     line.faceDistanceLow = summary.distanceLow
                     line.faceDistanceMedian = summary.distanceMedian
                     line.faceDistanceHigh = summary.distanceHigh
+                    line.jawOpenPeak = summary.jawOpenPeak
+                    line.mouthOpenLongestMs = summary.mouthOpenLongestMs
                 }
                 if let turn, !Self.noHeadNumbers.contains(line.value) {
                     line.turnedShare = turn.turnedShare

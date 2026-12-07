@@ -32,6 +32,9 @@ public struct AlertnessPrompter {
     private static let lookAwayFloor: Float = 0.20
     /// Eye signs leave out windows at or past this share of looked-down frames.
     private static let lookedDownShare: Float = 0.5
+    /// The look-away sign leaves out windows turned for at least this share (2026-12-07): the head
+    /// held on a second screen is the head-turn nudge's business, not a sign of tiredness.
+    private static let heldTurnShare: Float = 0.5
     private static let ratio: Float = 2
     private static let longBreakRatio: Float = 1.5
     private static let wouldRatio: Float = 1.5
@@ -212,6 +215,12 @@ public struct AlertnessPrompter {
             window = AlertnessWindow(t: raw.t, present: raw.present, slouchedShare: raw.slouchedShare,
                                      longBlinks: nil, yawns: nil, sinceBreakMinutes: raw.sinceBreakMinutes,
                                      turnedShare: raw.turnedShare, lookDownShare: raw.lookDownShare)
+        }
+        if let turned = window.turnedShare, Self.reaches(turned, Self.heldTurnShare) {
+            window = AlertnessWindow(t: window.t, present: window.present,
+                                     slouchedShare: window.slouchedShare, longBlinks: window.longBlinks,
+                                     yawns: window.yawns, sinceBreakMinutes: window.sinceBreakMinutes,
+                                     turnedShare: nil, lookDownShare: window.lookDownShare)
         }
         rise.append(window)
         recent.append(window)

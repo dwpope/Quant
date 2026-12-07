@@ -89,6 +89,29 @@ final class FaceSignalsTests: XCTestCase {
         XCTAssertEqual(FaceSignals.summary(short, from: 0, to: 6)?.yawns, 0)
     }
 
+    /// What the mouth did (2026-12-07), so the yawn line can be set from Dave's Yawn taps: the
+    /// widest it opened, and the longest it stayed at least 0.3 open.
+    func test_mouth_peakAndLongestOpenStretch() throws {
+        let samples = run(1) + run(from: 1, 1.2, jaw: 0.45) + run(from: 2.2, 1)
+            + run(from: 3.2, 0.5, jaw: 0.52) + run(from: 3.7, 2.3)
+        let s = try XCTUnwrap(FaceSignals.summary(samples, from: 0, to: 6))
+        XCTAssertEqual(try XCTUnwrap(s.jawOpenPeak), 0.52, accuracy: 0.001)
+        XCTAssertEqual(Double(try XCTUnwrap(s.mouthOpenLongestMs)), 1200, accuracy: 17)
+        XCTAssertEqual(s.yawns, 0)
+    }
+
+    func test_mouth_closedAllWindow_hasAPeakButNoOpenStretch() throws {
+        let s = try XCTUnwrap(FaceSignals.summary(run(10), from: 0, to: 10))
+        XCTAssertEqual(try XCTUnwrap(s.jawOpenPeak), 0.1, accuracy: 0.001)
+        XCTAssertNil(s.mouthOpenLongestMs)
+    }
+
+    func test_mouth_untrackedSamples_giveNoPeak() throws {
+        let s = try XCTUnwrap(FaceSignals.summary(run(5, jaw: 0.9, tracked: false), from: 0, to: 5))
+        XCTAssertNil(s.jawOpenPeak)
+        XCTAssertNil(s.mouthOpenLongestMs)
+    }
+
     func test_yawnInterruptedByLostFace_notCounted() throws {
         let samples = run(1) + run(from: 1, 1.5, jaw: 0.7) + run(from: 2.5, 0.5, tracked: false)
             + run(from: 3, 1.5, jaw: 0.7) + run(from: 4.5, 1.5)

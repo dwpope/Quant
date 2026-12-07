@@ -125,6 +125,28 @@ final class AlertnessPrompterTests: XCTestCase {
         XCTAssertEqual(summary(long), ["lookAway would:true test:false", "lookAway would:false test:false"])
     }
 
+    /// A second screen (2026-12-07): a window with the head turned for half of it or more is the
+    /// head-turn nudge's business, so it's left out of the look-away sign. Glances still count.
+    func test_headHeldTurned_isLeftOutOfLookAway() {
+        var (p, t0) = started()
+        feed(&p, from: t0, for: 20 * 60, turned: 0.05)
+        XCTAssertEqual(feed(&p, from: t0 + 1200, for: 300, turned: 0.5), [])
+        var (q, u0) = started()
+        feed(&q, from: u0, for: 20 * 60, turned: 0.05)
+        XCTAssertEqual(summary(feed(&q, from: u0 + 1200, for: 300, turned: 0.45)),
+                       ["lookAway would:false test:false"])
+    }
+
+    func test_headHeldTurned_leftOutOfTheLevelToo() {
+        var (p, t0) = started()
+        // Five minutes at the second screen, then fifteen of glances at 0.1: the level is 0.1,
+        // not raised by the held turn, so glances at 0.25 still double it.
+        feed(&p, from: t0, for: 5 * 60, turned: 1)
+        feed(&p, from: t0 + 300, for: 15 * 60, turned: 0.10)
+        XCTAssertEqual(summary(feed(&p, from: t0 + 1200, for: 300, turned: 0.25)),
+                       ["lookAway would:false test:false"])
+    }
+
     func test_lookedDownWindows_areLeftOutOfTheEyeSigns() {
         var (p, t0) = started()
         feed(&p, from: t0, for: 20 * 60, longBlinksPerMinute: 0.2, lookDown: 0)

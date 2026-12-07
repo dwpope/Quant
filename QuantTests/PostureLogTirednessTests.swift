@@ -28,7 +28,7 @@ final class PostureLogTirednessTests: XCTestCase {
     private func summary(tracked: Float = 0.9) -> FaceSignalSummary {
         FaceSignalSummary(trackedShare: tracked, eyesClosedShare: 0.25, longBlinks: 2,
                           longestClosureMs: 450, yawns: 1, distanceLow: 0.4, distanceMedian: 0.5,
-                          distanceHigh: 0.6)
+                          distanceHigh: 0.6, jawOpenPeak: 0.48, mouthOpenLongestMs: 900)
     }
 
     func test_frontFaceWindow_carriesFaceFields() throws {
@@ -44,6 +44,8 @@ final class PostureLogTirednessTests: XCTestCase {
         XCTAssertEqual(line.faceDistanceLow, 0.4)
         XCTAssertEqual(line.faceDistanceMedian, 0.5)
         XCTAssertEqual(line.faceDistanceHigh, 0.6)
+        XCTAssertEqual(line.jawOpenPeak, 0.48)
+        XCTAssertEqual(line.mouthOpenLongestMs, 900)
     }
 
     func test_front2DWindow_hasNoFaceFields() throws {
