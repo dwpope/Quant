@@ -81,11 +81,6 @@ struct AlertnessRemoteTests {
         #expect(content.categoryIdentifier == "")
     }
 
-    @Test func thePromptShowsAsABannerWithTheAppOpen() {
-        #expect(NudgeMessage.presentationOptions(forIdentifier: AlertnessRemote.notificationIdentifier)
-                == [.banner, .list])
-    }
-
     @Test func closedPrompts_blockALateOpen() {
         var closed = AlertnessRemote.ClosedPrompts()
         closed.noteClosed(5.5)

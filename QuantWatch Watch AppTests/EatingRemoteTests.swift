@@ -62,11 +62,6 @@ struct EatingRemoteTests {
         #expect(content.body == "Logged")
         #expect(content.categoryIdentifier == "")
     }
-
-    @Test func theQuestionShowsAsABannerWithTheAppOpen() {
-        #expect(NudgeMessage.presentationOptions(forIdentifier: EatingRemote.notificationIdentifier)
-                == [.banner, .list])
-    }
 }
 
 /// What the Watch does with each question message (2026-12-02).

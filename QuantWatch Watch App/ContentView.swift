@@ -23,8 +23,27 @@ struct ContentView: View {
         }
         // A nudge that came with the app in front, shown over whatever screen is open
         // (2026-11-09).
-        .sheet(item: $sessionDelegate.nudgeOnScreen) { nudge in
-            NudgeOnScreenView(nudge: nudge)
+        // A question goes over a nudge (2026-12-07): one sheet, so neither is lost to the other.
+        .sheet(item: onScreen) { item in
+            switch item {
+            case .nudge(let nudge): NudgeOnScreenView(nudge: nudge)
+            case .question(let question): QuestionOnScreenView(question: question, sessionDelegate: sessionDelegate)
+            }
+        }
+    }
+
+    /// What the app's screen shows over everything: an open question, else the last nudge.
+    private var onScreen: Binding<OnScreen?> {
+        Binding {
+            if let question = sessionDelegate.questionOnScreen { return .question(question) }
+            return sessionDelegate.nudgeOnScreen.map(OnScreen.nudge)
+        } set: { newValue in
+            guard newValue == nil else { return }
+            if let question = sessionDelegate.questionOnScreen {
+                sessionDelegate.questionOnScreenDone(id: question.id)
+            } else {
+                sessionDelegate.nudgeOnScreen = nil
+            }
         }
     }
 

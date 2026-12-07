@@ -127,13 +127,14 @@ extension NudgeMessage {
     }
 
     /// With the app open: a nudge shows as a banner, without a sound because the app has already
-    /// buzzed; only listed when the app is showing it already (2026-11-09). The app posts nothing
-    /// else; anything else stays hidden, as before.
+    /// buzzed; only listed when the app is showing it already (2026-11-09). The alertness prompt and
+    /// "Eating?" are always on the app's screen then (2026-12-07), so only listed. The app posts
+    /// nothing else; anything else stays hidden, as before.
     static func presentationOptions(forIdentifier identifier: String,
                                     userInfo: [AnyHashable: Any] = [:]) -> UNNotificationPresentationOptions {
-        if identifier == SeatChangeRemote.notificationIdentifier
-            || identifier == AlertnessRemote.notificationIdentifier
-            || identifier == EatingRemote.notificationIdentifier { return [.banner, .list] }
+        if identifier == AlertnessRemote.notificationIdentifier
+            || identifier == EatingRemote.notificationIdentifier { return [.list] }
+        if identifier == SeatChangeRemote.notificationIdentifier { return [.banner, .list] }
         guard identifier.hasPrefix(identifierPrefix) else { return [] }
         return userInfo[onScreenKey] as? Bool == true ? [.list] : [.banner, .list]
     }

@@ -287,7 +287,38 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
 
     /// The prompt the Watch is showing, until it's rated, closed or dropped (2026-12-02 fix wave),
     /// so a rating from the tiles answers it. Main thread only.
-    @Published private(set) var openAlertnessPrompt: AlertnessRemote.OpenPrompt?
+    @Published private(set) var openAlertnessPrompt: AlertnessRemote.OpenPrompt? {
+        didSet { if openAlertnessPrompt?.id != oldValue?.id { takeOffScreenUnanswered(oldValue?.id) } }
+    }
+
+    /// The prompt or question on the app's own screen (2026-12-07), from its arrival until it's
+    /// answered and has said so, closed, or its 5 minutes are up. Main thread only.
+    @Published var questionOnScreen: QuestionOnScreen?
+
+    /// A question that ended without an answer (closed by the phone, dropped or replaced) leaves the
+    /// screen; one that was answered stays until it has said what happens next.
+    private func takeOffScreenUnanswered(_ id: TimeInterval?) {
+        guard let id, questionOnScreen?.id == id, questionOnScreen?.answered == nil else { return }
+        questionOnScreen = nil
+    }
+
+    /// An answer, from the screen, a tile or a notification button: the screen says what happens next.
+    private func showAnsweredOnScreen(id: TimeInterval, says: String) {
+        guard questionOnScreen?.id == id else { return }
+        questionOnScreen?.answered = says
+    }
+
+    /// The screen is finished with the question: it has said what happens next, its time is up, or
+    /// Dave closed it. A later question keeps the screen. Main thread.
+    func questionOnScreenDone(id: TimeInterval) {
+        if questionOnScreen?.id == id { questionOnScreen = nil }
+    }
+
+    /// A question takes the screen from a nudge, so the nudge doesn't come back once it goes.
+    private func putOnScreen(_ question: QuestionOnScreen) {
+        nudgeOnScreen = nil
+        questionOnScreen = question
+    }
 
     /// The phone asked "How alert are you?" (2026-12-02), or closed the question. Opened: a buzz
     /// and a notification with the four ratings. An open that arrives more than two minutes after
@@ -313,6 +344,7 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
         case .post:
             break
         }
+        putOnScreen(QuestionOnScreen(id: id, kind: .alertness(withTest: withTest), sentAt: sentAt))
         NudgeHaptics.play([.notification], from: now)
         center.add(UNNotificationRequest(identifier: identifier,
                                          content: NudgeMessage.alertnessPromptContent(id: id, withTest: withTest),
@@ -330,6 +362,7 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
         sendToPhoneOrQueue(AlertnessRemote.ratingMessage(rating, id: id, at: at), what: "alertness rating")
         showAnswered(id: id, withTest: withTest)
         DispatchQueue.main.async {
+            self.showAnsweredOnScreen(id: id, says: AlertnessRemote.afterRating(withTest: withTest))
             if self.openAlertnessPrompt?.id == id { self.openAlertnessPrompt = nil }
         }
     }
@@ -342,6 +375,7 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
         let tile = AlertnessRemote.tileRating(rating, open: openAlertnessPrompt, at: at)
         sendToPhoneOrQueue(tile.message, what: "alertness rating")
         if let open = tile.answers {
+            if let says = tile.says { showAnsweredOnScreen(id: open.id, says: says) }
             openAlertnessPrompt = nil
             showAnswered(id: open.id, withTest: open.withTest)
         }
@@ -360,7 +394,9 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
 
     /// The "Eating?" question the Watch is showing, until it's answered, closed or dropped, so the
     /// Eating tile answers it. Main thread only.
-    @Published private(set) var openEatingQuestion: EatingRemote.OpenQuestion?
+    @Published private(set) var openEatingQuestion: EatingRemote.OpenQuestion? {
+        didSet { if openEatingQuestion?.id != oldValue?.id { takeOffScreenUnanswered(oldValue?.id) } }
+    }
 
     /// The phone asked "Eating?" (2026-12-02), or closed the question. Opened: a buzz and a
     /// notification with Yes and No. An open that arrives more than two minutes after it was sent
@@ -382,6 +418,7 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
         case .ignore, .drop:
             return
         case .post:
+            putOnScreen(QuestionOnScreen(id: id, kind: .eating, sentAt: sentAt))
             NudgeHaptics.play([.notification], from: now)
             center.add(UNNotificationRequest(identifier: identifier,
                                              content: NudgeMessage.eatingQuestionContent(id: id),
@@ -398,9 +435,20 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
     func answerEatingQuestion(_ answer: EatingAnswer, id: TimeInterval, at: Date = Date()) {
         sendToPhoneOrQueue(EatingRemote.answerMessage(answer, id: id, at: at), what: "eating answer")
         showEatingAnswered(id: id)
-        DispatchQueue.main.async {
-            if self.openEatingQuestion?.id == id { self.openEatingQuestion = nil }
-        }
+        DispatchQueue.main.async { self.endEatingQuestion(id: id) }
+    }
+
+    /// Yes or No from the app's screen, as a notification button would answer. Main thread.
+    func answerEatingFromScreen(_ answer: EatingAnswer, id: TimeInterval, at: Date = Date()) {
+        WKInterfaceDevice.current().play(.click)
+        sendToPhoneOrQueue(EatingRemote.answerMessage(answer, id: id, at: at), what: "eating answer")
+        showEatingAnswered(id: id)
+        endEatingQuestion(id: id)
+    }
+
+    private func endEatingQuestion(id: TimeInterval) {
+        showAnsweredOnScreen(id: id, says: EatingRemote.answeredBody)
+        if openEatingQuestion?.id == id { openEatingQuestion = nil }
     }
 
     /// The question's notification, once answered: no buttons, and "Logged".
@@ -417,6 +465,7 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
         let tap = EatingRemote.tileTap(open: openEatingQuestion, at: at)
         sendToPhoneOrQueue(tap.message, what: "eating")
         if let open = tap.answers {
+            showAnsweredOnScreen(id: open.id, says: EatingRemote.answeredBody)
             openEatingQuestion = nil
             showEatingAnswered(id: open.id)
         }
