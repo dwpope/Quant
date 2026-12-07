@@ -313,8 +313,15 @@ class AppModel: ObservableObject {
     private let thermalMonitor = ThermalMonitor()
     /// Internal so tests can hand the pipeline frames and read what it decided.
     lazy var pipeline: Pipeline = {
-        Pipeline(provider: switchableProvider, thermalMonitor: thermalMonitor)
+        Pipeline(provider: switchableProvider, headTurnThresholds: Self.headTurnThresholds(for: cameraMode),
+                 thermalMonitor: thermalMonitor)
     }()
+
+    /// The head-turn line for a camera (2026-12-07): Front Face measures the true angle, a smaller
+    /// one than Front (2D)'s estimate, so it has its own.
+    static func headTurnThresholds(for mode: CameraMode) -> HeadTurnThresholds {
+        .forCamera(faceTracking: mode == .frontFace)
+    }
     private var cancellables = Set<AnyCancellable>()
     private let recorderService = RecorderService()
     private let replayService = ReplayService()
@@ -1838,6 +1845,7 @@ class AppModel: ObservableObject {
         // Update mode and persist immediately so the UI reflects the change right away
         cameraMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: Keys.cameraMode)
+        pipeline.headTurnThresholds = Self.headTurnThresholds(for: mode)
 
         // Gate the viz turn↓tilt fade on the head source: off for ARKit-decoupled
         // .frontFace (round circle), the device-tuned legacy value otherwise.

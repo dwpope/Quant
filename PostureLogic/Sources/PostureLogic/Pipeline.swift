@@ -139,6 +139,7 @@ public class Pipeline {
     /// seat-change detector afresh.
     public var baseline: Baseline? {
         didSet {
+            shoulderReference.reset()
             if seatChangeQuestion != nil {
                 closeSeatChangeQuestion(.recalibrate)
             } else {
@@ -257,6 +258,8 @@ public class Pipeline {
         }
     }
     private let headTurnTracker: HeadTurnTracker
+    /// The shoulders just before a head turn, for the swivel rule (2026-12-07).
+    private var shoulderReference = ShoulderReference()
 
     private var taskModeEngine = TaskModeEngine()
     private var seatChangeDetector = SeatChangeDetector()
@@ -592,6 +595,7 @@ public class Pipeline {
         postureEngine.reset()
         nudgeEngine.reset()
         headTurnTracker.reset()
+        shoulderReference.reset()
         metricsSmoother.reset()
         recentMetricsBuffer.removeAll()
         recentQualities.removeAll()
@@ -649,6 +653,11 @@ public class Pipeline {
         // The engine decides good/drifting/bad based on thresholds
         // and pauses its timers when tracking quality is low.
         let previousPostureState = postureState
+        if let baseline {
+            shoulderReference.add(creep: smoothedMetrics.forwardCreep,
+                                  yawFromCalibration: sample.headYaw - baseline.headYaw,
+                                  line: headTurnThresholds.turnedDegrees, at: smoothedMetrics.timestamp)
+        }
         let newPostureState = postureEngine.update(
             metrics: smoothedMetrics,
             taskMode: inferredTaskMode,
@@ -765,7 +774,7 @@ public class Pipeline {
     private func isChairTurned(sample: PoseSample, metrics: RawMetrics) -> Bool {
         guard let baseline else { return false }
         return HeadTurnTracker.isChairTurned(
-            headYaw: sample.headYaw - baseline.headYaw, forwardCreep: metrics.forwardCreep,
+            headYaw: sample.headYaw - baseline.headYaw, forwardCreep: shoulderReference.change(metrics.forwardCreep),
             thresholds: headTurnThresholds)
     }
 
@@ -774,7 +783,7 @@ public class Pipeline {
     private func isNeckTurned(sample: PoseSample, metrics: RawMetrics) -> Bool {
         guard let baseline else { return false }
         return HeadTurnTracker.isNeckTurned(
-            headYaw: sample.headYaw - baseline.headYaw, forwardCreep: metrics.forwardCreep,
+            headYaw: sample.headYaw - baseline.headYaw, forwardCreep: shoulderReference.change(metrics.forwardCreep),
             thresholds: headTurnThresholds)
     }
 
@@ -798,7 +807,7 @@ public class Pipeline {
         // Measured from where you looked when calibrating: yaw is camera-absolute, and the
         // phone needn't sit straight in front.
         let since = headTurnTracker.update(
-            headYaw: sample.headYaw - baseline.headYaw, forwardCreep: metrics.forwardCreep,
+            headYaw: sample.headYaw - baseline.headYaw, forwardCreep: shoulderReference.change(metrics.forwardCreep),
             trackingQuality: trackingQuality, timestamp: metrics.timestamp)
         headTurnedSince = since
         return since

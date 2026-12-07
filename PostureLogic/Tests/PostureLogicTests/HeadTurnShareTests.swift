@@ -22,6 +22,25 @@ final class HeadTurnShareTests: XCTestCase {
         XCTAssertEqual(r.turnedShare, 0.5)
     }
 
+    /// The angle itself, from calibration (2026-12-07): the typical one and the furthest, signed.
+    func test_theWindow_saysHowFarTheHeadTurned() throws {
+        var s = HeadTurnShare(baselineYaw: 10, baselinePitch: 0)
+        for yaw: Float in [12, 40, 44, 46, -5] { s.add(frame(0, yaw: yaw)) }
+        s.add(frame(0.5, yaw: nil))
+        let r = try XCTUnwrap(s.closeWindow())
+        XCTAssertEqual(r.yawMedian, 30)
+        XCTAssertEqual(r.yawFurthest, 36)
+        let next = try XCTUnwrap({ s.add(frame(1, yaw: nil)); return s.closeWindow() }())
+        XCTAssertNil(next.yawMedian, "no angles, no numbers")
+        XCTAssertNil(next.yawFurthest)
+    }
+
+    func test_theFurthest_keepsItsSign() throws {
+        var s = HeadTurnShare(baselineYaw: 0, baselinePitch: 0)
+        for yaw: Float in [10, -38, 20] { s.add(frame(0, yaw: yaw)) }
+        XCTAssertEqual(try XCTUnwrap(s.closeWindow()).yawFurthest, -38)
+    }
+
     func test_leftAndRight_splitBySign() throws {
         var s = HeadTurnShare(baselineYaw: 10, baselinePitch: 0)
         s.add(frame(0, yaw: 40))     // +30: right

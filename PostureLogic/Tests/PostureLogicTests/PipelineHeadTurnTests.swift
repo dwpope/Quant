@@ -101,6 +101,73 @@ final class PipelineHeadTurnTests: XCTestCase {
         XCTAssertNil(pipeline.headTurnedSince)
     }
 
+    /// Facing the screen with the shoulders at `width` (the baseline's is 0.2), then turned `yaw`.
+    private func frontThenTurned(yaw: Float, frontWidth: Float, turnedWidth: Float) -> [PoseSample] {
+        func at(_ i: Int, yaw: Float, width: Float) -> PoseSample {
+            PoseSample(timestamp: bootClockStart + Double(i) * 0.5, depthMode: .twoDOnly,
+                       headPosition: SIMD3<Float>(0, 1.0, 0), shoulderMidpoint: SIMD3<Float>(0, 0, 0),
+                       leftShoulder: SIMD3<Float>(-0.5, 0, 0), rightShoulder: SIMD3<Float>(0.5, 0, 0),
+                       torsoAngle: 5, headForwardOffset: 0.01, shoulderTwist: 2, shoulderWidthRaw: width,
+                       trackingQuality: .good, headYaw: yaw)
+        }
+        return (0..<8).map { at($0, yaw: 0, width: frontWidth) }
+            + (8..<32).map { at($0, yaw: yaw, width: turnedWidth) }
+    }
+
+    /// Longer than the grace period, as on the phone (30 s against 5): the smoother takes a frame or
+    /// two to show a swivel's narrowing, and those frames start a turn the grace period then ends.
+    private func frontFace() -> HeadTurnThresholds {
+        var h = HeadTurnThresholds.forCamera(faceTracking: true)
+        h.durationBeforeNudge = 8
+        return h
+    }
+
+    /// Dave's first Front Face test (2026-12-07): the shoulder reading had drifted narrower while he
+    /// faced the screen, and his turns to the second screen were between 25 and 45 degrees.
+    func test_frontFace_aTurnOf35_withShouldersDriftedNarrower_isATurnedNeck() async throws {
+        let provider = MockPoseProvider()
+        let pipeline = Pipeline(provider: provider, headTurnThresholds: frontFace())
+        pipeline.baseline = GoldenRecordings.baselineForGoodPosture()
+        try await provider.start()
+
+        let reasons = await fireReasons(
+            of: pipeline, from: frontThenTurned(yaw: 35, frontWidth: 0.191, turnedWidth: 0.191), via: provider)
+
+        XCTAssertEqual(reasons, [.headTurned])
+    }
+
+    /// A swivel still narrows the shoulders as the head comes round, so it's still the chair.
+    func test_frontFace_aSwivel_narrowsTheShoulders_andIsntNudged() async throws {
+        let provider = MockPoseProvider()
+        let pipeline = Pipeline(provider: provider, headTurnThresholds: frontFace())
+        pipeline.baseline = GoldenRecordings.baselineForGoodPosture()
+        try await provider.start()
+
+        let reasons = await fireReasons(
+            of: pipeline, from: frontThenTurned(yaw: 35, frontWidth: 0.2, turnedWidth: 0.188), via: provider)
+
+        XCTAssertEqual(reasons, [])
+    }
+
+    /// Front (2D) keeps its line: its turns to the second screen read 60-78 degrees.
+    func test_front2D_aTurnOf35_isNotTurned() async throws {
+        let provider = MockPoseProvider()
+        let pipeline = Pipeline(provider: provider, headTurnThresholds: shortHeadTurn())
+        pipeline.baseline = GoldenRecordings.baselineForGoodPosture()
+        try await provider.start()
+
+        let reasons = await fireReasons(
+            of: pipeline, from: frontThenTurned(yaw: 35, frontWidth: 0.2, turnedWidth: 0.2), via: provider)
+
+        XCTAssertEqual(reasons, [])
+    }
+
+    func test_theLines_byCamera() {
+        XCTAssertEqual(HeadTurnThresholds.forCamera(faceTracking: true).turnedDegrees, 30)
+        XCTAssertEqual(HeadTurnThresholds.forCamera(faceTracking: false).turnedDegrees, 45)
+        XCTAssertEqual(HeadTurnThresholds.forCamera(faceTracking: false), HeadTurnThresholds())
+    }
+
     /// Set after init, as the app would, the limits reach both the tracker and the nudge engine.
     func test_headTurnLimitsSetAfterInit_apply() async throws {
         let provider = MockPoseProvider()

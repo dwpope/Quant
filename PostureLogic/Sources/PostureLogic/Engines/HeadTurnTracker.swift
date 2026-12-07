@@ -31,6 +31,18 @@ public struct HeadTurnThresholds: Equatable {
     public var repeatAfter: TimeInterval = 600
 
     public init() {}
+
+    /// Front Face's line (2026-12-07). Face tracking measures the true angle, smaller than Front
+    /// (2D)'s estimate: Dave's turns to his second screen were all past 25 degrees but under 45 there,
+    /// and leaning turns the head up to about 25.
+    public static let faceTrackingTurnedDegrees: Float = 30
+
+    /// The limits for a camera: face tracking's line, else the defaults (set on Front (2D)).
+    public static func forCamera(faceTracking: Bool) -> HeadTurnThresholds {
+        var thresholds = HeadTurnThresholds()
+        if faceTracking { thresholds.turnedDegrees = faceTrackingTurnedDegrees }
+        return thresholds
+    }
 }
 
 /// Times how long the head has been held turned to one side with the shoulders still facing the

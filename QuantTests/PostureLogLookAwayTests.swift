@@ -46,6 +46,17 @@ final class PostureLogLookAwayTests: XCTestCase {
         XCTAssertEqual(line.lookAways, 1)
     }
 
+    /// How far the head turned, not only whether past 25 degrees (2026-12-07).
+    func test_window_carriesTheTurnAngle() throws {
+        var recorder = PostureLogRecorder()
+        var out: [PostureLogEvent] = []
+        for s in 0...10 { out += feed(&recorder, yaw: s < 6 ? 34 : 2, at: Double(s)) }
+        out += feed(&recorder, at: 11)
+        let line = try metricsLine(out)
+        XCTAssertEqual(line.headYawMedian, 34)
+        XCTAssertEqual(line.headYawFurthest, 34)
+    }
+
     func test_windowWithoutHeadAngles_isAllLost() throws {
         var recorder = PostureLogRecorder()
         var out: [PostureLogEvent] = []
@@ -163,5 +174,20 @@ final class PostureLogLookAwayTests: XCTestCase {
         let lines = out.filter { $0.kind == "metrics" }
         XCTAssertEqual(lines.compactMap(\.lookAways).reduce(0, +), 0)
         XCTAssertFalse(lines.isEmpty)
+    }
+}
+
+/// Each camera's head-turn line reaches the pipeline (2026-12-07).
+@MainActor
+final class HeadTurnLineByCameraTests: XCTestCase {
+    func test_frontFace_hasItsOwnLine() {
+        XCTAssertEqual(AppModel.headTurnThresholds(for: .frontFace).turnedDegrees, 30)
+        XCTAssertEqual(AppModel.headTurnThresholds(for: .front2D).turnedDegrees, 45)
+        XCTAssertEqual(AppModel.headTurnThresholds(for: .rearDepth).turnedDegrees, 45)
+    }
+
+    func test_thePipeline_startsWithTheCamerasLine() {
+        let model = AppModel()
+        XCTAssertEqual(model.pipeline.headTurnThresholds, AppModel.headTurnThresholds(for: model.cameraMode))
     }
 }

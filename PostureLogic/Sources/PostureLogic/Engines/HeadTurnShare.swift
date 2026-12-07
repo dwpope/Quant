@@ -27,6 +27,11 @@ public struct HeadTurnSummary: Equatable, Sendable {
     public let lookDownShare: Float
     /// Frames Dave was present for but with no head angles.
     public let headLostShare: Float
+    /// The head's yaw from calibration (2026-12-07), degrees, + to the right: the window's median
+    /// and the one furthest from straight ahead, to one decimal; nil with no angles. The 25-degree
+    /// shares alone couldn't say how far Front Face's turns went.
+    public var yawMedian: Float? = nil
+    public var yawFurthest: Float? = nil
 
     public init(turnedShare: Float, turnedLeftShare: Float, turnedRightShare: Float, lookAways: Int,
                 lookDownShare: Float, headLostShare: Float) {
@@ -54,6 +59,7 @@ public struct HeadTurnShare {
     private let baselineYaw: Float
     private let baselinePitch: Float
     private var frames = 0, turnedLeft = 0, turnedRight = 0, down = 0, lost = 0, lookAways = 0
+    private var yaws: [Float] = []
     /// The current turned stretch's first and last frame times, carried across windows.
     private var stretch: (start: TimeInterval, last: TimeInterval)?
 
@@ -77,6 +83,7 @@ public struct HeadTurnShare {
         frames += 1
         var turned = false
         if let yaw = frame.yaw {
+            yaws.append(yaw - baselineYaw)
             if let pitch = frame.pitch, pitch - baselinePitch >= Self.degrees {
                 down += 1
             } else if abs(yaw - baselineYaw) >= Self.degrees {
@@ -97,12 +104,19 @@ public struct HeadTurnShare {
 
     /// Summarises the frames since the last call and starts a new window.
     public mutating func closeWindow() -> HeadTurnSummary? {
-        defer { frames = 0; turnedLeft = 0; turnedRight = 0; down = 0; lost = 0; lookAways = 0 }
+        defer { frames = 0; turnedLeft = 0; turnedRight = 0; down = 0; lost = 0; lookAways = 0; yaws = [] }
         guard frames > 0 else { return nil }
         func share(_ n: Int) -> Float { (Float(n) / Float(frames) * 100).rounded() / 100 }
-        return HeadTurnSummary(
+        func tenth(_ x: Float) -> Float { (x * 10).rounded() / 10 }
+        var summary = HeadTurnSummary(
             turnedShare: share(turnedLeft + turnedRight), turnedLeftShare: share(turnedLeft),
             turnedRightShare: share(turnedRight), lookAways: lookAways, lookDownShare: share(down),
             headLostShare: share(lost))
+        if !yaws.isEmpty {
+            let sorted = yaws.sorted(), mid = sorted.count / 2
+            summary.yawMedian = tenth(sorted.count % 2 == 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid])
+            summary.yawFurthest = tenth(yaws.max { abs($0) < abs($1) } ?? 0)
+        }
+        return summary
     }
 }

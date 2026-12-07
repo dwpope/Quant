@@ -126,6 +126,10 @@ nonisolated struct PostureLogEvent: Codable, Equatable {
     var lookAways: Int? = nil
     var lookDownShare: Float? = nil
     var headLostShare: Float? = nil
+    /// The head's yaw from calibration over the window (2026-12-07), degrees, + to the right: the
+    /// median and the furthest from straight ahead. With the shares, and in the same windows.
+    var headYawMedian: Float? = nil
+    var headYawFurthest: Float? = nil
     /// On a "metrics" line in every mode: the window's median movement level, and minutes since
     /// the last break (an absence of 2 minutes or more), or since the first frame judged.
     var movementMedian: Float? = nil
@@ -574,6 +578,8 @@ struct PostureLogRecorder {
                     line.lookAways = turn.lookAways
                     line.lookDownShare = turn.lookDownShare
                     line.headLostShare = turn.headLostShare
+                    line.headYawMedian = turn.yawMedian
+                    line.headYawFurthest = turn.yawFurthest
                 }
                 var minutes = ((t - (stretchStart ?? t)) / 60 * 10).rounded() / 10
                 if let since = absentSince, t - since >= Self.breakAfter { minutes = 0 }
