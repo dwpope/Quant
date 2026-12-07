@@ -291,6 +291,29 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
         didSet { if openAlertnessPrompt?.id != oldValue?.id { takeOffScreenUnanswered(oldValue?.id) } }
     }
 
+    /// Whether each tile's taps are in the phone's log, and today's counts (2026-12-07). Main thread.
+    @Published private(set) var tally = TileTally()
+
+    /// A tile's tap, before it leaves: it shows as sending, then waiting if the phone hasn't said
+    /// it's logged within a few seconds.
+    private func tallySent(_ key: String, at: Date) {
+        tally.sent(key, at: at)
+        redrawTiles(after: TileTally.sendingFor)
+    }
+
+    /// The phone's word that a tap is logged. Main thread.
+    func receiveLogged(_ message: [String: Any], now: Date = Date()) {
+        if tally.logged(from: message, now: now) { redrawTiles(after: TileTally.tickFor) }
+    }
+
+    /// The tiles' look changes with time alone: redrawn once it has.
+    private func redrawTiles(after seconds: TimeInterval) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds + 0.1))
+            self?.objectWillChange.send()
+        }
+    }
+
     /// The prompt or question on the app's own screen (2026-12-07), from its arrival until it's
     /// answered and has said so, closed, or its 5 minutes are up. Main thread only.
     @Published var questionOnScreen: QuestionOnScreen?
@@ -373,6 +396,7 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
     func rateFromTiles(_ rating: WatchRating, at: Date = Date()) -> String? {
         WKInterfaceDevice.current().play(.click)
         let tile = AlertnessRemote.tileRating(rating, open: openAlertnessPrompt, at: at)
+        tallySent(rating.rawValue, at: at)
         sendToPhoneOrQueue(tile.message, what: "alertness rating")
         if let open = tile.answers {
             if let says = tile.says { showAnsweredOnScreen(id: open.id, says: says) }
@@ -463,6 +487,7 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
     func tapEating(at: Date = Date()) {
         WKInterfaceDevice.current().play(.click)
         let tap = EatingRemote.tileTap(open: openEatingQuestion, at: at)
+        tallySent("eating", at: at)
         sendToPhoneOrQueue(tap.message, what: "eating")
         if let open = tap.answers {
             showAnsweredOnScreen(id: open.id, says: EatingRemote.answeredBody)
@@ -521,6 +546,7 @@ final class WatchSessionDelegate: NSObject, ObservableObject {
     /// message, else queued, which arrives later but keeps the tap's time. A click says it went.
     func sendMark(_ mark: SessionMark, at: Date = Date()) {
         WKInterfaceDevice.current().play(.click)
+        tallySent(mark.rawValue, at: at)
         sendToPhoneOrQueue(SessionMark.message(mark, at: at), what: "mark")
     }
 
@@ -895,6 +921,8 @@ extension WatchSessionDelegate: WCSessionDelegate {
             DispatchQueue.main.async {
                 self.receiveEatingQuestion(open: question.open, id: question.id, sentAt: question.sentAt)
             }
+        case "logged":
+            DispatchQueue.main.async { self.receiveLogged(message) }
         case "jevStatus":
             guard let status = JevRemoteStatus(message: message) else {
                 logger.error("Malformed jevStatus from iPhone")
@@ -920,6 +948,9 @@ extension WatchSessionDelegate: WCSessionDelegate {
         switch userInfo["type"] as? String {
         case "nudge":
             receiveNudge(userInfo, via: "queued")
+        case "logged":
+            // Queued when the Watch app was closed: shown once it opens.
+            DispatchQueue.main.async { self.receiveLogged(userInfo) }
         case "seatQuestion":
             // The same as the live message: the phone queues it when the Watch app is closed.
             guard let question = SeatChangeRemote.question(from: userInfo) else { return }

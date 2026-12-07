@@ -314,6 +314,17 @@ final class WatchConnectivityService: NSObject {
         return route
     }
 
+    /// Tells the Watch a tile's tap is in the log (2026-12-07): which tile, the tap's time (so the
+    /// Watch knows which tap), and today's count. The Watch's `TileTally.logged(from:)` reads it.
+    nonisolated static func loggedMessage(key: String, at: Date, day: String, count: Int) -> [String: Any] {
+        ["type": "logged", "what": key, "at": at.timeIntervalSince1970, "day": day, "count": count]
+    }
+
+    /// Sends a `loggedMessage`: straight to the open Watch app, else queued for when it opens.
+    func sendLogged(_ message: [String: Any]) {
+        _ = sendOrQueue(message, what: "Logged")
+    }
+
     /// Tests set this to see what would leave for the Watch, since the simulator has none. It
     /// replaces the send.
     var outgoingHook: (([String: Any]) -> SeatQuestionDelivery)?

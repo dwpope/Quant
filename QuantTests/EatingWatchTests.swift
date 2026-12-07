@@ -9,7 +9,8 @@ import PostureLogic
 final class EatingWatchTests: XCTestCase {
 
     private let keys = ["com.quant.lunchCheckEnabled", "com.quant.lunchCheckMemory",
-                        "com.quant.lunchOpenQuestion", "com.quant.lunchAnsweredIds"]
+                        "com.quant.lunchOpenQuestion", "com.quant.lunchAnsweredIds",
+                        "com.quant.tileTally"]
     private var documents: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
     private let t0 = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!.timeIntervalSince1970
 
@@ -137,6 +138,17 @@ final class EatingWatchTests: XCTestCase {
         XCTAssertEqual(yes.value, "yes")
         XCTAssertNil(yes.reason)
         XCTAssertEqual(model.lunchCheck.memory.pausedUntil, t0 + 30 + 3600)
+    }
+
+    /// The Eating tile with the question open sends a Yes: the tile hears it was logged (2026-12-07).
+    func test_aYes_confirmsTheEatingTile_aNoDoesnt() async {
+        let model = AppModel()
+        var sent: [String?] = []
+        model.sendsTileLogged = { _, message in sent.append(message["what"] as? String) }
+        await openQuestion(model)
+        model.watchService.eatingAnswerReceived.send(.init(
+            eating: true, id: t0, at: Date(timeIntervalSince1970: t0 + 30)))
+        XCTAssertEqual(sent, ["eating"])
     }
 
     func test_aNoFromTheWatch_pausesThirtyMinutes() async throws {

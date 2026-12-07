@@ -40,8 +40,6 @@ struct TilesView: View {
 struct TileGrid: View {
     @ObservedObject var sessionDelegate: WatchSessionDelegate
     @Binding var answered: String?
-    /// The tile that just took a tap, to show a tick for a second.
-    @State private var justTapped: String?
     @State private var choosingSilence = false
 
     /// Wide enough that a tap off a tile's edge lands on nothing, not on its neighbour.
@@ -55,12 +53,12 @@ struct TileGrid: View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Self.spacing), count: 2),
                   spacing: Self.spacing) {
             ForEach(WatchRating.allCases) { rating in
-                mark(rating.title, symbol: nil) { rate(rating) }
+                mark(rating.title, symbol: nil, key: rating.rawValue) { rate(rating) }
             }
             mark(.movedSeat)
             mark(.lookingDown)
             mark(.craning)
-            mark("Eating", symbol: "fork.knife") { sessionDelegate.tapEating() }
+            mark("Eating", symbol: "fork.knife", key: "eating") { sessionDelegate.tapEating() }
             mark(.yawning)
             silenceTile
                 .frame(height: Self.rowHeight)
@@ -88,24 +86,53 @@ struct TileGrid: View {
     }
 
     private func mark(_ mark: SessionMark) -> some View {
-        self.mark(mark.title, symbol: mark.symbol) { sessionDelegate.sendMark(mark) }
+        self.mark(mark.title, symbol: mark.symbol, key: mark.rawValue) { sessionDelegate.sendMark(mark) }
     }
 
-    /// A plain tile that sends something and ticks for a second.
-    private func mark(_ title: String, symbol: String?, send: @escaping () -> Void) -> some View {
-        Button {
-            send()
-            justTapped = title
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(1))
-                if justTapped == title { justTapped = nil }
-            }
-        } label: {
-            label(title, symbol: justTapped == title ? "checkmark" : symbol)
+    /// A plain tile that sends something (2026-12-07): "…" until the phone says it's logged, a tick
+    /// when it does, a clock while the phone is out of reach. Today's count, from the phone, in the
+    /// corner.
+    private func mark(_ title: String, symbol: String?, key: String, send: @escaping () -> Void) -> some View {
+        let now = Date()
+        let count = sessionDelegate.tally.count(key, now: now)
+        let look = sessionDelegate.tally.look(key, now: now)
+        return Button(action: send) {
+            label(title, symbol: Self.symbol(for: look) ?? symbol)
+                .overlay(alignment: .topTrailing) {
+                    if let count {
+                        Text("\(count)")
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .padding(.horizontal, 5)
+                            .background(Capsule().fill(.white.opacity(0.25)))
+                            .padding(4)
+                    }
+                }
         }
         .buttonStyle(TileStyle(colour: .gray))
         .frame(height: Self.rowHeight)
-        .accessibilityLabel(Text(title))
+        .accessibilityLabel(Text(Self.spoken(title, look: look, count: count)))
+    }
+
+    /// The symbol a tap's progress shows in place of the tile's own; nil when there's none.
+    static func symbol(for look: TileTally.Look) -> String? {
+        switch look {
+        case .plain: return nil
+        case .sending: return "ellipsis"
+        case .waiting: return "clock"
+        case .logged: return "checkmark"
+        }
+    }
+
+    static func spoken(_ title: String, look: TileTally.Look, count: Int?) -> String {
+        var words = title
+        if let count { words += ", \(count) today" }
+        switch look {
+        case .plain: break
+        case .sending: words += ", sending"
+        case .waiting: words += ", waiting for the phone"
+        case .logged: words += ", logged"
+        }
+        return words
     }
 
     private func label(_ title: String, symbol: String?) -> some View {

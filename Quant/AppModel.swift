@@ -381,6 +381,7 @@ class AppModel: ObservableObject {
         /// The ids of the last few "Eating?" questions answered, so a second delivery of one answer
         /// (a send that fell back to the queue after arriving) is dropped.
         static let lunchAnsweredIds = "com.quant.lunchAnsweredIds"
+        static let tileTally = "com.quant.tileTally"
         static let nudgesSilencedUntil = "com.quant.nudges.silencedUntil"
     }
 
@@ -781,6 +782,26 @@ class AppModel: ObservableObject {
     /// so the Watch shows it as a break. Tests swap it.
     var sendsWalkLine: @MainActor (WatchConnectivityService, String) -> NudgeDelivery =
         { $0.sendWalkLine(body: $1) }
+    /// Tells the Watch a tile's tap is in the log (2026-12-07). Tests swap it.
+    var sendsTileLogged: @MainActor (WatchConnectivityService, [String: Any]) -> Void = { $0.sendLogged($1) }
+
+    /// Today's count of each tile's taps, kept across launches.
+    private var tileTally: TileTally = {
+        guard let data = UserDefaults.standard.data(forKey: Keys.tileTally),
+              let tally = try? JSONDecoder().decode(TileTally.self, from: data) else {
+            return TileTally(day: TileTally.dayKey(for: Date()))
+        }
+        return tally
+    }()
+
+    /// A tile's tap is in the log: count it, and tell the Watch, so the tile can say so. Call it
+    /// after the line is appended.
+    private func confirmTile(_ key: String, at: Date, now: Date = Date()) {
+        let count = tileTally.record(key, at: at, now: now)
+        if let data = try? JSONEncoder().encode(tileTally) { UserDefaults.standard.set(data, forKey: Keys.tileTally) }
+        sendsTileLogged(watchService, WatchConnectivityService.loggedMessage(key: key, at: at, day: tileTally.day,
+                                                                             count: count))
+    }
 
     /// Every day that had a session, kept across launches; the prompter is given those before
     /// today.
@@ -958,6 +979,8 @@ class AppModel: ObservableObject {
     /// Sleepy, the walk line, after the test if there is one. Only in Prompt: in Off or Log only a
     /// rating is logged, and nothing is offered or sent.
     func receiveAlertnessRating(_ report: WatchConnectivityService.AlertnessRatingReport, now: Date = Date()) {
+        // Both ways below log the rating; then the Watch's tile hears so (2026-12-07).
+        defer { confirmTile(report.rating.rawValue, at: report.at, now: now) }
         let tired = report.rating == .fading || report.rating == .sleepy
         guard let id = report.id, let open = openAlertnessPrompt, open.prompt.id == id else {
             postureLogStore.append([.ratingEvent(report, late: report.id != nil)])
@@ -1119,6 +1142,8 @@ class AppModel: ObservableObject {
         lunchCheck.answered(eating, at: at.timeIntervalSince1970)
         saveLunchMemory()
         postureLogStore.append([.eatingEvent(eating ? "yes" : "no", at: id, late: !wasOpen)])
+        // A Yes may be the Eating tile's tap with the question open (2026-12-07).
+        if eating { confirmTile("eating", at: at) }
     }
 
     /// The Watch dropped "Eating?" as it came too late to show (2026-12-02 fix wave): closed, and
@@ -1599,6 +1624,7 @@ class AppModel: ObservableObject {
         watchService.markReceived
             .sink { [weak self] mark in
                 self?.postureLogStore.append([PostureLogRecorder.markEvent(mark)])
+                self?.confirmTile(TileTally.key(forMark: mark.what), at: mark.at)
                 if AppModel.eatingMarks.contains(mark.what) { self?.eatingTileTapped(at: mark.at) }
             }
             .store(in: &cancellables)
