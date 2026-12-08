@@ -112,6 +112,26 @@ final class HeadTurnTrackerTests: XCTestCase {
         XCTAssertNil(update(t, yaw: 70, quality: .lost, at: 10), "a lost view ends it after the grace")
     }
 
+    /// What screens show (2026-12-08): the head turned on this frame. Looking back hides it at
+    /// once, while the episode runs on through the grace period behind it.
+    func test_turnedNow_followsTheFrame_whileTheEpisodeRunsOn() {
+        let t = tracker(grace: 5)
+        update(t, yaw: 70, at: 0)
+        XCTAssertTrue(t.turnedNow)
+        XCTAssertEqual(update(t, yaw: 0, at: 1), 0)
+        XCTAssertFalse(t.turnedNow)
+        update(t, yaw: 70, at: 2)
+        XCTAssertTrue(t.turnedNow)
+        update(t, yaw: 70, creep: -0.15, at: 3)
+        XCTAssertFalse(t.turnedNow, "the chair turned")
+        update(t, yaw: 70, at: 4)
+        update(t, yaw: 70, quality: .lost, at: 5)
+        XCTAssertFalse(t.turnedNow, "no clear view")
+        update(t, yaw: 70, at: 6)
+        t.reset()
+        XCTAssertFalse(t.turnedNow)
+    }
+
     func test_reset_forgetsTheEpisode() {
         let t = tracker()
         update(t, yaw: 70, at: 0)

@@ -43,6 +43,11 @@ public class Pipeline {
     /// only once calibrated: forward creep is what tells a turned neck from a turned chair.
     @Published public private(set) var headTurnedSince: TimeInterval?
 
+    /// `headTurnedSince` while the head is turned on this frame, else nil (2026-12-08): what the
+    /// screens show. Looking back hides the turn at once, while the episode runs on through its
+    /// grace period behind it, so a glance back doesn't restart the count.
+    @Published public private(set) var headTurnShownSince: TimeInterval?
+
     /// When the next nudge is due, on the frame clock, or nil when none is coming (2026-10-13):
     /// for the Watch's countdown. Set before `nudgeDecision` each frame, so its subscribers read
     /// this frame's.
@@ -600,6 +605,7 @@ public class Pipeline {
         recentMetricsBuffer.removeAll()
         recentQualities.removeAll()
         headTurnedSince = nil
+        headTurnShownSince = nil
         nudgeDueAt = nil
         latestFrame = nil
         postureState = .absent
@@ -752,6 +758,7 @@ public class Pipeline {
             turnedSince = nil
         }
         headTurnedSince = turnedSince
+        headTurnShownSince = headTurnTracker.turnedNow ? turnedSince : nil
 
         latestFrame = JudgedFrame(time: timestamp, judgedAt: now())
         let decision = nudgeEngine.evaluate(
@@ -802,6 +809,7 @@ public class Pipeline {
         guard let baseline else {
             headTurnTracker.reset()
             headTurnedSince = nil
+            headTurnShownSince = nil
             return nil
         }
         // Measured from where you looked when calibrating: yaw is camera-absolute, and the
@@ -810,6 +818,7 @@ public class Pipeline {
             headYaw: sample.headYaw - baseline.headYaw, forwardCreep: shoulderReference.change(metrics.forwardCreep),
             trackingQuality: trackingQuality, timestamp: metrics.timestamp)
         headTurnedSince = since
+        headTurnShownSince = headTurnTracker.turnedNow ? since : nil
         return since
     }
 

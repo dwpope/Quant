@@ -88,6 +88,29 @@ final class PipelineHeadTurnTests: XCTestCase {
         XCTAssertEqual(reasons, [])
     }
 
+    /// The screens show the head turned only while it is (2026-12-08). The timer behind them
+    /// keeps the episode through its grace, so a glance back doesn't restart the count.
+    func test_lookingBack_hidesTheTurnAtOnce_butTheTimerKeepsTheEpisode() async throws {
+        let provider = MockPoseProvider()
+        let pipeline = Pipeline(provider: provider, headTurnThresholds: HeadTurnThresholds())
+        pipeline.baseline = GoldenRecordings.baselineForGoodPosture()
+        try await provider.start()
+
+        emit(samples(yaw: 70, from: bootClockStart, count: 4, step: 0.5), via: provider)
+        await pipeline.settled()
+        let since = try XCTUnwrap(pipeline.headTurnedSince)
+        XCTAssertEqual(pipeline.headTurnShownSince, since)
+
+        emit(samples(yaw: 0, from: bootClockStart + 2, count: 3, step: 0.5), via: provider)
+        await pipeline.settled()
+        XCTAssertEqual(pipeline.headTurnedSince, since, "the timer runs on through the grace")
+        XCTAssertNil(pipeline.headTurnShownSince, "the screen shows straight at once")
+
+        emit(samples(yaw: 70, from: bootClockStart + 3.5, count: 2, step: 0.5), via: provider)
+        await pipeline.settled()
+        XCTAssertEqual(pipeline.headTurnShownSince, since, "turned again: the same count")
+    }
+
     /// Without a calibration there's no forward creep to tell a swivel from a turned neck.
     func test_beforeCalibrating_aHeadTurnIsNotTimed() async throws {
         let provider = MockPoseProvider()

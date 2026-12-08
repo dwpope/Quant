@@ -57,6 +57,9 @@ final class HeadTurnTracker {
     /// When the current episode began, on the frame clock, or nil when the head isn't turned.
     private(set) var turnedSince: TimeInterval?
     private var lastTurnedAt: TimeInterval?
+    /// Whether the last frame was turned (2026-12-08): what screens show, while `turnedSince`
+    /// keeps the episode through the grace period for the nudge.
+    private(set) var turnedNow = false
     /// The last frame seen, for the frame-gap rule.
     private var lastUpdateAt: TimeInterval?
     /// A gap between frames longer than this is a break, as in the nudge engine.
@@ -95,6 +98,7 @@ final class HeadTurnTracker {
         lastUpdateAt = timestamp
         let turned = trackingQuality.allowsPostureJudgement
             && Self.isNeckTurned(headYaw: headYaw, forwardCreep: forwardCreep, thresholds: thresholds)
+        turnedNow = turned
         if turned {
             if turnedSince == nil { turnedSince = timestamp }
             lastTurnedAt = timestamp
@@ -108,6 +112,7 @@ final class HeadTurnTracker {
     func reset() {
         turnedSince = nil
         lastTurnedAt = nil
+        turnedNow = false
         lastUpdateAt = nil
     }
 }

@@ -26,7 +26,8 @@ class AppModel: ObservableObject {
     @Published var nudgeDecision: NudgeDecision = .none
     /// The slouch the posture card says how to fix, held steady, or nil (2026-11-09).
     @Published private(set) var slouchCoaching: NudgeReason?
-    /// The head held turned to one side, for the posture card (2026-11-10).
+    /// The head held turned to one side, for the posture card (2026-11-10): only while it is
+    /// turned now (2026-12-08), not through the timer's grace period.
     @Published private(set) var headTurned = false
     @Published var thermalLevel: ThermalLevel = .nominal
 
@@ -1271,7 +1272,7 @@ class AppModel: ObservableObject {
             }
             .store(in: &cancellables)
 
-        pipeline.$headTurnedSince
+        pipeline.$headTurnShownSince
             .map { $0 != nil }
             .removeDuplicates()
             .assign(to: &$headTurned)
@@ -1761,7 +1762,9 @@ class AppModel: ObservableObject {
         return PostureGlance(
             state: postureState,
             since: DriftClock.wallClockStart(postureState, frameNow: frameNow, wallNow: wallNow),
-            headTurnedSince: pipeline.headTurnedSince.flatMap {
+            // Only while the head is turned now (2026-12-08): the screens follow what the camera
+            // sees, and the timer's grace period stays behind them.
+            headTurnedSince: pipeline.headTurnShownSince.flatMap {
                 DriftClock.wallClock(of: $0, frameNow: frameNow, wallNow: wallNow)
             },
             nudgeAt: nudgeDueAt.flatMap {
